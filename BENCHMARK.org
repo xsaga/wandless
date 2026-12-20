@@ -1,6 +1,6 @@
 #+TITLE: wandless Benchmarks
 
-* Baseline (2026-12-20)
+* Optimized (Current Architecture) (2026-12-20)
 
 ** Environment
 
@@ -22,21 +22,21 @@
 |-----------------+--------------------+----------+--------+--------+--------+-------|
 | =es_gh= (124)   | aspell             |     98.4 |   69.4 |   82.3 |   86.3 |  92.7 |
 |                 | hunspell           |    100.0 |   72.6 |   87.9 |   91.1 |  93.5 |
-|                 | wandless           |    100.0 |   74.2 |   90.3 |   93.5 |  95.2 |
-|                 | wandless (no freq) |    100.0 |   70.2 |   87.9 |   91.9 |  95.2 |
+|                 | wandless           |    100.0 |   74.2 |   91.1 |   93.5 |  96.0 |
+|                 | wandless (no freq) |    100.0 |   70.2 |   88.7 |   92.7 |  95.2 |
 | =en_gh2= (300)  | aspell             |     99.0 |   78.3 |   91.0 |   92.7 |  96.0 |
 |                 | hunspell           |    100.0 |   77.7 |   92.0 |   94.3 |  96.3 |
 |                 | wandless           |    100.0 |   80.3 |   93.0 |   96.0 |  97.3 |
-|                 | wandless (no freq) |    100.0 |   77.3 |   92.3 |   95.3 |  96.7 |
+|                 | wandless (no freq) |    100.0 |   77.7 |   92.3 |   95.3 |  97.0 |
 | =es_wikt= (161) | aspell             |     93.2 |   68.3 |   79.5 |   83.2 |  87.0 |
 |                 | hunspell           |     88.8 |   65.8 |   78.3 |   81.4 |  83.2 |
 |                 | wandless           |     90.7 |   75.2 |   85.7 |   88.2 |  88.8 |
 | =en_gh1= (300)  | aspell             |    100.0 |   77.3 |   89.3 |   93.3 |  96.0 |
 |                 | hunspell           |    100.0 |   72.3 |   87.0 |   91.7 |  93.0 |
-|                 | wandless           |    100.0 |   75.7 |   89.3 |   93.0 |  95.7 |
+|                 | wandless           |    100.0 |   75.7 |   89.3 |   92.7 |  95.7 |
 | =en_test= (300) | aspell             |    100.0 |   86.7 |   97.7 |   98.0 |  99.3 |
 |                 | hunspell           |    100.0 |   85.7 |   97.0 |   97.0 |  97.3 |
-|                 | wandless           |    100.0 |   90.7 |   97.0 |   97.3 |  97.3 |
+|                 | wandless           |    100.0 |   91.0 |   97.3 |   97.7 |  97.7 |
 | =es_test= (300) | aspell             |    100.0 |   69.7 |   84.0 |   89.0 |  92.7 |
 |                 | hunspell           |    100.0 |   73.3 |   83.0 |   85.0 |  87.0 |
 |                 | wandless           |    100.0 |   83.3 |   89.0 |   90.3 |  92.0 |
@@ -47,12 +47,12 @@
 |-----------------+----------+---------------+----------+--------+--------+--------+-------|
 | =es_gh= (124)   | hunspell | =es_ES=       |    100.0 |   72.6 |   87.9 |   91.1 |  93.5 |
 |                 | hunspell | =es_ES,en_US= |     93.5 |   19.4 |   23.4 |   25.0 |  25.8 |
-|                 | wandless | =es_ES=       |    100.0 |   74.2 |   90.3 |   93.5 |  95.2 |
-|                 | wandless | =es_ES,en_US= |     93.5 |   64.5 |   80.6 |   84.7 |  88.7 |
+|                 | wandless | =es_ES=       |    100.0 |   74.2 |   91.1 |   93.5 |  96.0 |
+|                 | wandless | =es_ES,en_US= |     93.5 |   64.5 |   82.3 |   84.7 |  88.7 |
 | =es_wikt= (161) | hunspell | =es_ES=       |     88.8 |   65.8 |   78.3 |   81.4 |  83.2 |
 |                 | hunspell | =es_ES,en_US= |     83.9 |   41.6 |   47.2 |   48.4 |  50.3 |
 |                 | wandless | =es_ES=       |     90.7 |   75.2 |   85.7 |   88.2 |  88.8 |
-|                 | wandless | =es_ES,en_US= |     85.7 |   69.6 |   80.7 |   82.6 |  84.5 |
+|                 | wandless | =es_ES,en_US= |     85.7 |   69.6 |   80.1 |   82.0 |  83.9 |
 | =en_gh2= (300)  | hunspell | =en_US=       |    100.0 |   77.7 |   92.0 |   94.3 |  96.3 |
 |                 | hunspell | =es_ES,en_US= |     98.7 |    3.7 |    4.0 |    4.7 |   4.7 |
 |                 | wandless | =en_US=       |    100.0 |   80.3 |   93.0 |   96.0 |  97.3 |
@@ -68,44 +68,44 @@ Note: In multi-dictionary mode (=hunspell -d es_ES,en_US=), Hunspell validates a
 
 | Dataset (N)     | Engine                   | mean ms/w | p50 ms | p95 ms | p99 ms | max ms |
 |-----------------+--------------------------+-----------+--------+--------+--------+--------|
-| =es_gh= (124)   | aspell                   |      2.80 |   2.17 |   7.59 |   9.94 |   11.6 |
-|                 | hunspell                 |     21.47 |  14.56 |  88.99 | 100.13 |  200.1 |
-|                 | wandless (.elc)          |      5.91 |   4.81 |  12.54 |  23.35 |   37.5 |
-|                 | wandless (.eln)          |      4.61 |   3.62 |   9.64 |  16.69 |   34.4 |
-|                 | wandless (.elc, no freq) |      6.04 |   4.84 |  12.62 |  30.01 |   44.7 |
-| =en_gh2= (300)  | aspell                   |      0.33 |   0.31 |   0.80 |   0.92 |    1.1 |
-|                 | hunspell                 |     11.37 |  12.01 |  16.27 |  19.49 |   20.2 |
-|                 | wandless (.elc)          |      2.47 |   2.10 |   4.04 |   5.43 |   26.3 |
-|                 | wandless (.eln)          |      1.93 |   1.58 |   3.03 |   4.11 |   25.7 |
-|                 | wandless (.elc, no freq) |      2.46 |   2.03 |   3.96 |  19.84 |   21.8 |
-| =es_wikt= (161) | aspell                   |      2.60 |   2.11 |   6.71 |   9.06 |   13.8 |
-|                 | hunspell                 |     14.53 |   7.91 |  54.84 |  94.16 |  100.1 |
-|                 | wandless (.elc)          |      5.01 |   3.58 |  13.53 |  28.51 |   43.9 |
-|                 | wandless (.eln)          |      3.84 |   2.69 |  10.32 |  21.17 |   40.5 |
-| =en_test= (300) | aspell                   |      0.33 |   0.31 |   0.79 |   0.91 |    1.5 |
-|                 | hunspell                 |     11.69 |  12.91 |  15.08 |  16.03 |   19.3 |
-|                 | wandless (.elc)          |      2.43 |   2.00 |   4.10 |   5.10 |   23.7 |
-|                 | wandless (.eln)          |      1.90 |   1.57 |   3.06 |   4.08 |   25.9 |
-| =es_test= (300) | aspell                   |      2.49 |   1.93 |   6.44 |   9.81 |   11.1 |
-|                 | hunspell                 |     15.67 |  14.64 |  34.91 |  58.00 |  103.0 |
-|                 | wandless (.elc)          |      5.69 |   4.00 |  14.38 |  31.27 |   34.6 |
-|                 | wandless (.eln)          |      4.41 |   3.03 |  11.37 |  30.43 |   32.8 |
+| =es_gh= (124)   | aspell                   |      2.84 |   2.17 |   7.58 |   9.98 |   11.6 |
+|                 | hunspell                 |     21.44 |  14.68 |  89.33 | 100.10 |  200.1 |
+|                 | wandless (.elc)          |      2.03 |   1.38 |   5.21 |   6.07 |   11.4 |
+|                 | wandless (.eln)          |      1.51 |   1.02 |   4.14 |   4.77 |    8.6 |
+|                 | wandless (.elc, no freq) |      2.13 |   1.38 |   5.25 |   8.56 |   19.5 |
+| =en_gh2= (300)  | aspell                   |      0.34 |   0.31 |   0.80 |   0.89 |    1.1 |
+|                 | hunspell                 |     11.44 |  11.93 |  16.03 |  19.36 |   19.9 |
+|                 | wandless (.elc)          |      1.02 |   0.84 |   2.12 |   2.58 |   18.6 |
+|                 | wandless (.eln)          |      0.70 |   0.56 |   1.48 |   1.90 |   18.5 |
+|                 | wandless (.elc, no freq) |      0.99 |   0.84 |   2.10 |   2.59 |   15.2 |
+| =es_wikt= (161) | aspell                   |      2.60 |   2.04 |   6.70 |   8.99 |   13.6 |
+|                 | hunspell                 |     14.52 |   7.74 |  54.51 |  94.10 |  100.1 |
+|                 | wandless (.elc)          |      1.55 |   0.84 |   5.29 |   8.11 |   14.6 |
+|                 | wandless (.eln)          |      1.13 |   0.54 |   3.97 |   6.43 |   11.3 |
+| =en_test= (300) | aspell                   |      0.33 |   0.30 |   0.76 |   0.93 |    1.5 |
+|                 | hunspell                 |     11.81 |  12.87 |  14.99 |  16.60 |   19.3 |
+|                 | wandless (.elc)          |      0.90 |   0.78 |   1.51 |   2.00 |   18.4 |
+|                 | wandless (.eln)          |      0.62 |   0.52 |   1.04 |   1.46 |   18.3 |
+| =es_test= (300) | aspell                   |      2.46 |   1.90 |   6.39 |   9.72 |   11.0 |
+|                 | hunspell                 |     15.74 |  14.80 |  34.68 |  57.58 |  103.0 |
+|                 | wandless (.elc)          |      1.84 |   1.17 |   5.54 |   9.89 |   23.8 |
+|                 | wandless (.eln)          |      1.36 |   0.79 |   4.46 |   8.18 |   22.9 |
 
 *** 2b. Combined-Dictionary & Worst-Case Non-Word Latency
 
 | Workload (N)                  | Engine          | mean ms/w | p50 ms | p95 ms | p99 ms | max ms |
 |-------------------------------+-----------------+-----------+--------+--------+--------+--------|
-| =es_gh= / =es_ES,en_US= (124) | hunspell        |     14.18 |  11.63 |  22.01 |  96.12 |  200.1 |
-|                               | wandless (.elc) |      7.55 |   6.89 |  14.64 |  20.64 |   48.4 |
-|                               | wandless (.eln) |      5.66 |   4.93 |  10.66 |  15.67 |   46.5 |
-| =stress_en= / =en_US= (100)   | aspell          |      0.54 |   0.61 |   0.90 |   1.00 |    1.8 |
-|                               | hunspell        |     12.89 |  13.13 |  14.34 |  14.51 |   14.7 |
-|                               | wandless (.elc) |      1.78 |   1.44 |   2.34 |   3.77 |   23.3 |
-|                               | wandless (.eln) |      1.46 |   1.15 |   1.89 |   2.70 |   21.8 |
-| =stress_es= / =es_ES= (100)   | aspell          |      1.93 |   1.46 |   4.64 |   7.08 |   11.5 |
-|                               | hunspell        |     24.10 |  19.93 |  42.52 |  87.23 |  114.2 |
-|                               | wandless (.elc) |      3.84 |   3.01 |   7.57 |  17.11 |   31.2 |
-|                               | wandless (.eln) |      3.16 |   2.46 |   6.32 |  12.51 |   30.3 |
+| =es_gh= / =es_ES,en_US= (124) | hunspell        |     14.07 |  11.62 |  21.99 |  95.31 |  200.1 |
+|                               | wandless (.elc) |      2.62 |   1.77 |   6.65 |   7.65 |   10.6 |
+|                               | wandless (.eln) |      1.79 |   1.17 |   4.82 |   5.86 |    8.4 |
+| =stress_en= / =en_US= (100)   | aspell          |      0.54 |   0.62 |   0.90 |   0.98 |    1.8 |
+|                               | hunspell        |     12.79 |  13.23 |  14.46 |  14.74 |   14.9 |
+|                               | wandless (.elc) |      0.51 |   0.46 |   0.84 |   1.23 |    1.7 |
+|                               | wandless (.eln) |      0.33 |   0.29 |   0.59 |   0.84 |    1.2 |
+| =stress_es= / =es_ES= (100)   | aspell          |      1.94 |   1.49 |   4.66 |   7.13 |   11.5 |
+|                               | hunspell        |     24.10 |  20.03 |  43.05 |  87.14 |  114.2 |
+|                               | wandless (.elc) |      1.27 |   1.04 |   3.14 |   6.79 |    8.6 |
+|                               | wandless (.eln) |      0.95 |   0.74 |   2.67 |   4.81 |    6.9 |
 
 ** Experiment 3 — Valid-Word Checking Throughput (Prose Scanning)
 
@@ -113,12 +113,12 @@ Note: In multi-dictionary mode (=hunspell -d es_ES,en_US=), Hunspell validates a
 
 | Text          | Dict          | Engine          | Words | Unique | Invalid | Doc (ms) | Doc µs/w | Unique cold (ms) | Unique µs/w |
 |---------------+---------------+-----------------+-------+--------+---------+----------+----------+------------------+-------------|
-| =TUTORIAL=    | =en_US=       | wandless (.elc) |  7871 |   1203 |      86 |      6.5 |     0.83 |              3.3 |        2.77 |
-|               |               | wandless (.eln) |  7871 |   1203 |      86 |      4.5 |     0.57 |              2.2 |        1.81 |
-| =TUTORIAL.es= | =es_ES=       | wandless (.elc) |  7650 |   1518 |     360 |     16.9 |     2.21 |             14.0 |        9.22 |
-|               |               | wandless (.eln) |  7650 |   1518 |     360 |     12.4 |     1.62 |             10.2 |        6.71 |
-| =TUTORIAL.es= | =es_ES,en_US= | wandless (.elc) |  7650 |   1518 |      77 |     18.4 |     2.41 |             15.0 |        9.85 |
-|               |               | wandless (.eln) |  7650 |   1518 |      77 |     13.1 |     1.71 |             10.7 |        7.03 |
+| =TUTORIAL=    | =en_US=       | wandless (.elc) |  7871 |   1203 |      86 |      5.6 |     0.71 |              2.5 |        2.11 |
+|               |               | wandless (.eln) |  7871 |   1203 |      86 |      3.8 |     0.49 |              1.6 |        1.30 |
+| =TUTORIAL.es= | =es_ES=       | wandless (.elc) |  7650 |   1518 |     360 |     12.1 |     1.59 |              9.6 |        6.35 |
+|               |               | wandless (.eln) |  7650 |   1518 |     360 |      7.1 |     0.92 |              5.0 |        3.31 |
+| =TUTORIAL.es= | =es_ES,en_US= | wandless (.elc) |  7650 |   1518 |      77 |     13.7 |     1.79 |             10.8 |        7.12 |
+|               |               | wandless (.eln) |  7650 |   1518 |      77 |      7.7 |     1.00 |              5.5 |        3.61 |
 
 ** Experiment 4 — End-to-End Emacs =flyspell-buffer=
 
@@ -126,14 +126,14 @@ Note: In multi-dictionary mode (=hunspell -d es_ES,en_US=), Hunspell validates a
 
 | Text          | Engine          | Marks | Uncached pass (ms) | Re-scan pass (ms) |
 |---------------+-----------------+-------+--------------------+-------------------|
-| =TUTORIAL=    | aspell          |    87 |               30.7 |              30.2 |
-|               | hunspell        |    87 |               44.3 |              44.4 |
-|               | wandless (.elc) |    87 |               42.7 |              39.7 |
-|               | wandless (.eln) |    87 |               39.2 |              36.6 |
-| =TUTORIAL.es= | aspell          |   406 |              144.7 |             144.6 |
-|               | hunspell        |  1076 |              177.3 |             176.3 |
-|               | wandless (.elc) |   363 |              134.9 |             121.3 |
-|               | wandless (.eln) |   363 |              130.8 |             120.2 |
+| =TUTORIAL=    | aspell          |    87 |               30.2 |              30.3 |
+|               | hunspell        |    87 |               42.8 |              43.0 |
+|               | wandless (.elc) |    87 |               34.2 |              31.7 |
+|               | wandless (.eln) |    87 |               31.3 |              29.5 |
+| =TUTORIAL.es= | aspell          |   406 |              142.0 |             141.5 |
+|               | hunspell        |  1076 |              169.7 |             169.5 |
+|               | wandless (.elc) |   363 |              120.7 |             111.3 |
+|               | wandless (.eln) |   363 |              115.3 |             110.8 |
 
 Note: On =TUTORIAL.es=, =hunspell= flags single-letter Emacs keybinding tokens (=C=, =M=, =f=, =x=, …) because =es_ES.dic= does not list standalone letters; =aspell= and =wandless= (=wandless-min-word-length= 2) skip single-letter words.
 
@@ -143,12 +143,12 @@ Note: On =TUTORIAL.es=, =hunspell= flags single-letter Emacs keybinding tokens (
 
 | Dict    | Mode                   | Compile (s) | Cache (MB) | Cache Load (ms) | Lazy Index+Freq (ms) |
 |---------+------------------------+-------------+------------+-----------------+----------------------|
-| =en_US= | byte-compiled (.elc)   |        0.28 |       1.43 |            32.2 |                100.5 |
-|         | native-compiled (.eln) |        0.25 |       1.43 |            32.1 |                 91.6 |
-|         | interpreted (.el)      |        1.71 |       1.43 |            32.9 |                241.5 |
-| =es_ES= | byte-compiled (.elc)   |        1.71 |       3.51 |            62.1 |                113.2 |
-|         | native-compiled (.eln) |        1.55 |       3.51 |            62.6 |                106.8 |
-|         | interpreted (.el)      |       11.59 |       3.51 |            62.5 |                253.3 |
+| =en_US= | byte-compiled (.elc)   |        0.22 |       1.43 |            32.4 |                 79.5 |
+|         | native-compiled (.eln) |        0.18 |       1.43 |            32.2 |                 74.7 |
+|         | interpreted (.el)      |        4.71 |       1.43 |            33.4 |                245.8 |
+| =es_ES= | byte-compiled (.elc)   |        1.19 |       3.55 |            63.4 |                 90.2 |
+|         | native-compiled (.eln) |        1.08 |       3.55 |            64.1 |                 85.5 |
+|         | interpreted (.el)      |       11.66 |       3.55 |            64.3 |                282.5 |
 
 ** Experiment 6 — Deterministic ELP Profile (Byte-Compiled =.elc=)
 
@@ -158,52 +158,48 @@ Note: On =TUTORIAL.es=, =hunspell= flags single-letter Emacs keybinding tokens (
 
 | Function                | Calls | Total (ms) |  Avg (µs) |
 |-------------------------+-------+------------+-----------|
-| =wandless--compile=     |     1 |    1931.04 | 1931035.6 |
-| =wandless--build-bloom= |     1 |    1756.74 | 1756736.0 |
-| =wandless--forms=       | 55820 |    1265.94 |      22.7 |
-| =wandless--parse-dict=  |     1 |     122.18 |  122184.7 |
-| =wandless--load-dic=    |     1 |      92.18 |   92175.4 |
-| =wandless--dict-index=  |     1 |      71.48 |   71476.5 |
-| =wandless--write-cache= |     1 |      51.89 |   51885.2 |
-| =wandless--load-aff=    |     1 |      29.88 |   29875.9 |
+| =wandless--compile=     |     1 |    1336.20 | 1336204.7 |
+| =wandless--build-bloom= |     1 |    1167.76 | 1167763.7 |
+| =wandless--forms=       | 55820 |     839.95 |      15.0 |
+| =wandless--parse-dict=  |     1 |     117.90 |  117895.3 |
+| =wandless--load-dic=    |     1 |      91.31 |   91314.9 |
+| =wandless--write-cache= |     1 |      50.36 |   50355.1 |
+| =wandless--load-aff=    |     1 |      26.44 |   26441.1 |
 
-*** 6b. =es_ES= Suggestions on =es_gh= (Bloom pass-through: 5470/76948 = 7.11%)
+*** 6b. =es_ES= Suggestions on =es_gh= (Bloom pass-through: 1099/14634 = 7.51%)
 
-| Function                         |  Calls | Total (ms) | Avg (µs) |
-|----------------------------------+--------+------------+----------|
-| =wandless-suggest=               |    124 |    1109.95 |   8951.2 |
-| =wandless--near-forms=           |    122 |     593.41 |   4864.0 |
-| =wandless--prefix-distance=      | 181816 |     169.02 |      0.9 |
-| =wandless--forms=                |   6645 |     159.84 |     24.1 |
-| =wandless--wdist=                |   4903 |     147.87 |     30.2 |
-| =wandless--maybe-valid-p=        |  76948 |     108.69 |      1.4 |
-| =wandless-valid-p=               |   6679 |      88.30 |     13.2 |
-| =wandless--sfx-check=            |   6031 |      62.59 |     10.4 |
-| =wandless--pfx-check=            |   2217 |       8.43 |      3.8 |
-| =wandless--freq-score=           |   4938 |       4.80 |      1.0 |
-| =wandless--sfx2-check=           |   2494 |       3.75 |      1.5 |
-| =wandless--nosuggest-p=          |   4903 |       3.45 |      0.7 |
-| =wandless--map-groups=           |    124 |       1.54 |     12.4 |
-| =wandless--equiv-table=          |    124 |       1.28 |     10.3 |
-| =wandless--confusion-candidates= |    167 |       1.27 |      7.6 |
+| Function                         | Calls | Total (ms) | Avg (µs) |
+|----------------------------------+-------+------------+----------|
+| =wandless-suggest=               |   124 |     320.49 |   2584.6 |
+| =wandless--near-forms=           |    92 |     150.61 |   1637.1 |
+| =wandless--forms=                |  5202 |      69.53 |     13.4 |
+| =wandless--wdist=                |  3427 |      67.42 |     19.7 |
+| =wandless--maybe-valid-p=        | 14634 |      21.10 |      1.4 |
+| =wandless-valid-p=               |  1272 |      20.85 |     16.4 |
+| =wandless--sfx-check=            |  1721 |      13.56 |      7.9 |
+| =wandless--pfx-check=            |  1246 |       3.79 |      3.0 |
+| =wandless--freq-score=           |  3111 |       3.09 |      1.0 |
+| =wandless--sfx2-check=           |   742 |       1.09 |      1.5 |
+| =wandless--map-candidates=       |   124 |       0.94 |      7.6 |
+| =wandless--confusion-candidates= |   167 |       0.79 |      4.7 |
+| =wandless--map-single=           |   346 |       0.70 |      2.0 |
+| =wandless--nosuggest-p=          |  3427 |       0.56 |      0.2 |
+| =wandless--rep-candidates=       |   124 |       0.27 |      2.2 |
 
-*** 6c. =en_US= Suggestions on =en_gh2= (Bloom pass-through: 6284/132890 = 4.73%)
+*** 6c. =en_US= Suggestions on =en_gh2= (Bloom pass-through: 2304/27508 = 8.38%)
 
-| Function                         |  Calls | Total (ms) | Avg (µs) |
-|----------------------------------+--------+------------+----------|
-| =wandless-suggest=               |    300 |    1288.48 |   4294.9 |
-| =wandless--near-forms=           |    300 |     626.48 |   2088.3 |
-| =wandless--prefix-distance=      | 236719 |     239.35 |      1.0 |
-| =wandless--maybe-valid-p=        | 132890 |     188.76 |      1.4 |
-| =wandless--wdist=                |   5081 |     147.43 |     29.0 |
-| =wandless--forms=                |  16348 |      58.35 |      3.6 |
-| =wandless-valid-p=               |   9282 |      52.32 |      5.6 |
-| =wandless--sfx-check=            |   7705 |      15.91 |      2.1 |
-| =wandless--rep-candidates=       |    300 |       8.83 |     29.4 |
-| =wandless--pfx-check=            |   5042 |       5.87 |      1.2 |
-| =wandless--freq-score=           |   5158 |       5.69 |      1.1 |
-| =wandless--nosuggest-p=          |   5081 |       5.16 |      1.0 |
-| =wandless--try-chars=            |    300 |       1.35 |      4.5 |
-| =wandless--confusion-candidates= |    300 |       0.36 |      1.2 |
-| =wandless--equiv-table=          |    300 |       0.35 |      1.2 |
+| Function                   | Calls | Total (ms) | Avg (µs) |
+|----------------------------+-------+------------+----------|
+| =wandless-suggest=         |   300 |     382.50 |   1275.0 |
+| =wandless--near-forms=     |   264 |     121.79 |    461.3 |
+| =wandless--wdist=          |  4111 |      74.57 |     18.1 |
+| =wandless--maybe-valid-p=  | 27508 |      46.98 |      1.7 |
+| =wandless--forms=          | 14714 |      32.44 |      2.2 |
+| =wandless-valid-p=         |  2625 |      19.60 |      7.5 |
+| =wandless--sfx-check=      |  3435 |       6.19 |      1.8 |
+| =wandless--freq-score=     |  4053 |       4.32 |      1.1 |
+| =wandless--pfx-check=      |  2933 |       3.33 |      1.1 |
+| =wandless--rep-candidates= |   300 |       2.81 |      9.4 |
+| =wandless--nosuggest-p=    |  4111 |       2.73 |      0.7 |
+| =wandless--map-candidates= |   300 |       0.33 |      1.1 |
 

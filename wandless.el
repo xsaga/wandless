@@ -1,6 +1,6 @@
 ;;; wandless.el --- Pure Emacs Lisp spell checker; no external magic, spells, enchantments, etc. needed  -*- lexical-binding: t; -*-
 
-;; Version: 0.1
+;; Version: 0.2
 ;; Package-Requires: ((emacs "27.1"))
 ;; Keywords: wp, convenience
 
@@ -48,7 +48,7 @@
 (require 'cl-lib)
 (require 'ispell)
 
-(defconst wandless-version "0.1")
+(defconst wandless-version "0.2")
 
 (defvar wandless-mode)
 
@@ -219,10 +219,26 @@ Each entry is (NAME . PATH): NAME.aff and NAME.dic are fetched from
         (t (wandless--parse-raw-flags (wandless--dict-flag-type d) s))))
 
 (defun wandless--compile-cond (cond suffixp)
-  "Compile Hunspell affix condition COND to (REGEXP . LENGTH).
-SUFFIXP non-nil anchors at the end of the stem, else at the start."
-  (if (or (null cond) (equal cond "."))
-      (cons nil 0)
+  "Compile Hunspell affix condition COND to (PATTERN . KIND-OR-LENGTH).
+KIND-OR-LENGTH is:
+  0      when PATTERN is nil (always matches),
+  `lit'  when PATTERN is a literal prefix/suffix string,
+  `any'  when PATTERN is a char list for a positive single-char class,
+  `not'  when PATTERN is a char list for a negated single-char class,
+  int    when PATTERN is an anchored regexp of that character length."
+  (cond
+   ((or (null cond) (equal cond "."))
+    (cons nil 0))
+   ((not (string-match-p "[][.]" cond))
+    (cons cond 'lit))
+   ((and (eq (aref cond 0) ?\[)
+         (= (or (string-search "]" cond 1) -1) (1- (length cond)))
+         (not (string-search "[" cond 1))
+         (not (string-search "-" cond 1)))
+    (if (and (> (length cond) 2) (eq (aref cond 1) ?^))
+        (cons (string-to-list (substring cond 2 -1)) 'not)
+      (cons (string-to-list (substring cond 1 -1)) 'any)))
+   (t
     (let ((i 0) (n (length cond)) parts)
       (while (< i n)
         (let ((c (aref cond i)))
@@ -235,7 +251,7 @@ SUFFIXP non-nil anchors at the end of the stem, else at the start."
       (setq parts (nreverse parts))
       (let ((re (apply #'concat parts)))
         (cons (if suffixp (concat re "\\'") (concat "\\`" re))
-              (length parts))))))
+              (length parts)))))))
 
 (defun wandless--file-lines (file coding)
   (with-temp-buffer
@@ -391,7 +407,7 @@ SUFFIXP non-nil anchors at the end of the stem, else at the start."
 
 ;;;;; Compiled cache: parsed tables + Bloom filter, built once
 
-(defconst wandless--cache-format 1
+(defconst wandless--cache-format 2
   "Bump when the layout of `wandless--dict' or the cache changes.")
 
 (defun wandless--cache-file (name)
@@ -480,15 +496,31 @@ The Emacs version is included because the Bloom filter uses `sxhash-equal'."
 ;;;; Checking
 
 (defsubst wandless--sfx-cond-ok (r stem)
-  (let ((re (aref r 3)))
-    (or (null re)
-        (let ((n (aref r 4)) (len (length stem)))
-          (and (>= len n) (string-match-p re stem (- len n)))))))
+  (let ((c (aref r 3)))
+    (if (null c)
+        t
+      (let ((kind (aref r 4)))
+        (cond ((eq kind 'lit) (string-suffix-p c stem))
+              ((eq kind 'any)
+               (let ((len (length stem)))
+                 (and (> len 0) (memq (aref stem (1- len)) c))))
+              ((eq kind 'not)
+               (let ((len (length stem)))
+                 (and (> len 0) (not (memq (aref stem (1- len)) c)))))
+              (t (let ((len (length stem)))
+                   (and (>= len kind) (string-match-p c stem (- len kind))))))))))
 
 (defsubst wandless--pfx-cond-ok (r stem)
-  (let ((re (aref r 3)))
-    (or (null re)
-        (and (>= (length stem) (aref r 4)) (string-match-p re stem)))))
+  (let ((c (aref r 3)))
+    (if (null c)
+        t
+      (let ((kind (aref r 4)))
+        (cond ((eq kind 'lit) (string-prefix-p c stem))
+              ((eq kind 'any)
+               (and (> (length stem) 0) (memq (aref stem 0) c)))
+              ((eq kind 'not)
+               (and (> (length stem) 0) (not (memq (aref stem 0) c))))
+              (t (and (>= (length stem) kind) (string-match-p c stem))))))))
 
 (defun wandless--sfx2-check (d stem outer)
   "Non-nil if STEM is root + suffix whose continuation allows flag OUTER."
@@ -499,13 +531,16 @@ The Emacs version is included because the Bloom filter uses `sxhash-equal'."
          (min-i (max 1 (- len (wandless--dict-max-sfx d))))
          found)
     (while (and (not found) (>= i min-i))
-      (let ((rules (gethash (substring stem i) tbl)))
+      (let ((rules (gethash (if (= i len) "" (substring stem i)) tbl)))
         (when rules
-          (let ((base (substring stem 0 i)))
+          (let ((base (if (= i len) stem (substring stem 0 i))))
             (while (and rules (not found))
-              (let* ((r (car rules)) (root (concat base (aref r 1))))
-                (when (wandless--sfx-cond-ok r root)
-                  (setq found (memq (aref r 0) (gethash root words)))))
+              (let* ((r (car rules))
+                     (strip (aref r 1))
+                     (root (if (string-empty-p strip) base (concat base strip))))
+                (when (and (memq (aref r 0) (gethash root words))
+                           (wandless--sfx-cond-ok r root))
+                  (setq found t)))
               (setq rules (cdr rules))))))
       (setq i (1- i)))
     found))
@@ -522,19 +557,24 @@ suffix must then allow cross products)."
          (min-i (max 1 (- len (wandless--dict-max-sfx d))))
          found)
     (while (and (not found) (>= i min-i))
-      (let ((rules (gethash (substring w i) sfx)))
+      (let ((rules (gethash (if (= i len) "" (substring w i)) sfx)))
         (when rules
-          (let ((base (substring w 0 i)))
+          (let ((base (if (= i len) w (substring w 0 i))))
             (while (and rules (not found))
-              (let* ((r (car rules)) (flag (aref r 0))
-                     (stem (concat base (aref r 1))))
-                (when (and (or (null need) (aref r 6))
-                           (wandless--sfx-cond-ok r stem))
-                  (let ((e (gethash stem words)))
-                    (setq found
-                          (or (and (memq flag e) (or (null need) (memq need e)))
-                              (and (null need) twofold (gethash flag twofold)
-                                   (wandless--sfx2-check d stem flag)))))))
+              (let ((r (car rules)))
+                (when (or (null need) (aref r 6))
+                  (let* ((flag (aref r 0))
+                         (strip (aref r 1))
+                         (stem (if (string-empty-p strip) base (concat base strip)))
+                         (e (gethash stem words)))
+                    (cond
+                     ((and (memq flag e) (or (null need) (memq need e)))
+                      (when (wandless--sfx-cond-ok r stem)
+                        (setq found t)))
+                     ((and (null need) twofold (gethash flag twofold)
+                           (wandless--sfx-cond-ok r stem)
+                           (wandless--sfx2-check d stem flag))
+                      (setq found t))))))
               (setq rules (cdr rules))))))
       (setq i (1- i)))
     found))
@@ -552,11 +592,18 @@ suffix must then allow cross products)."
         (when rules
           (let ((rest (substring w i)))
             (while (and rules (not found))
-              (let* ((r (car rules)) (stem (concat (aref r 1) rest)))
-                (when (wandless--pfx-cond-ok r stem)
-                  (setq found (or (memq (aref r 0) (gethash stem words))
-                                  (and (aref r 6)
-                                       (wandless--sfx-check d stem (aref r 0)))))))
+              (let* ((r (car rules))
+                     (strip (aref r 1))
+                     (stem (if (string-empty-p strip) rest (concat strip rest)))
+                     (flag (aref r 0)))
+                (cond
+                 ((memq flag (gethash stem words))
+                  (when (wandless--pfx-cond-ok r stem)
+                    (setq found t)))
+                 ((and (aref r 6)
+                       (wandless--pfx-cond-ok r stem)
+                       (wandless--sfx-check d stem flag))
+                  (setq found t))))
               (setq rules (cdr rules))))))
       (setq i (1+ i)))
     found))
@@ -596,6 +643,11 @@ suffix must then allow cross products)."
 (defvar wandless--cache (make-hash-table :test 'equal))
 (defvar wandless--prohibited (make-hash-table :test 'equal)
   "Lowercase words from `wandless-prohibited-words' for the active dictionaries.")
+(defvar wandless--has-iconv nil "Non-nil if any active dictionary defines ICONV.")
+(defvar wandless--iconv-rules nil "Flattened list of (FROM . TO) ICONV rules for active dicts.")
+(defvar wandless--has-nosuggest nil "Non-nil if any active dictionary defines NOSUGGEST.")
+(defvar wandless--has-prohibited nil "Non-nil if `wandless--prohibited' is non-empty.")
+(defvar wandless--suggest-cfg nil "Cached suggestion tables for the active dictionaries.")
 (defvar wandless--terse nil)
 (defvar wandless--tex nil)
 (defvar wandless--partial "" "Incomplete input line from ispell.")
@@ -603,36 +655,62 @@ suffix must then allow cross products)."
   "Non-nil while flyspell scans a region: report misspellings without suggestions.")
 
 (defun wandless--iconv (w)
-  (dolist (d wandless--dicts w)
-    (dolist (c (wandless--dict-iconv d))
+  (if (not wandless--has-iconv)
+      w
+    (dolist (c wandless--iconv-rules w)
       (when (string-search (car c) w)
         (setq w (string-replace (car c) (cdr c) w))))))
 
+(defsubst wandless--check-exact-p (v lv)
+  "Return non-nil if V (whose lowercase is LV) is valid in active dictionaries."
+  (or (gethash v wandless--personal)
+      (gethash v wandless--session)
+      (and (or (not wandless--has-prohibited)
+               (not (gethash lv wandless--prohibited)))
+           (let ((ds wandless--dicts) found)
+             (while (and ds (not found))
+               (when (wandless--check-in (car ds) v)
+                 (setq found t))
+               (setq ds (cdr ds)))
+             found))))
+
 (defun wandless-valid-p (word)
   "Return non-nil if WORD is spelled correctly with the active dictionaries."
-  (let* ((w (wandless--iconv word))
+  (let* ((w (if wandless--has-iconv (wandless--iconv word) word))
          (hit (gethash w wandless--cache)))
     (if hit
         (eq hit t)
-      (let ((ok (cl-some (lambda (v)
-                           (or (gethash v wandless--personal)
-                               (gethash v wandless--session)
-                               (and (not (gethash (downcase v) wandless--prohibited))
-                                    (cl-some (lambda (d) (wandless--check-in d v))
-                                             wandless--dicts))))
-                         (wandless--case-variants w))))
+      (let* ((lw (downcase w))
+             (ok (cond
+                  ((string= w lw)
+                   (wandless--check-exact-p w lw))
+                  ((wandless--check-exact-p w lw) t)
+                  ((string= w (upcase w))
+                   (or (wandless--check-exact-p (wandless--initcap lw) lw)
+                       (wandless--check-exact-p lw lw)))
+                  ((string= w (wandless--initcap lw))
+                   (wandless--check-exact-p lw lw))
+                  (t nil))))
         (when (> (hash-table-count wandless--cache) 50000)
           (clrhash wandless--cache))
         (puthash w (if ok t 'no) wandless--cache)
         (and ok t)))))
 
-(defun wandless--nosuggest-p (w)
-  (let ((lw (downcase w)))
-    (cl-some (lambda (d)
-               (let ((f (wandless--dict-nosuggest d)))
-                 (and f (or (memq f (gethash w (wandless--dict-words d)))
-                            (memq f (gethash lw (wandless--dict-words d)))))))
-             wandless--dicts)))
+(defun wandless--nosuggest-p (w &optional lc)
+  (when wandless--has-nosuggest
+    (let ((lw (or lc (downcase w)))
+          (ds wandless--dicts)
+          found)
+      (while (and ds (not found))
+        (let* ((d (car ds))
+               (f (wandless--dict-nosuggest d)))
+          (when f
+            (let ((words (wandless--dict-words d)))
+              (when (or (memq f (gethash w words))
+                        (and (not (eq w lw)) (memq f (gethash lw words))))
+                (setq found t)))))
+        (setq ds (cdr ds)))
+      found)))
 
 ;;;; Suggestions
 
@@ -655,25 +733,37 @@ suffix must then allow cross products)."
             (puthash c (cl-union (remove c lower) (gethash c h)) h)))))
     h))
 
-(defun wandless--rep-candidates (b)
-  "Candidates from the REP tables applied to B."
+(defun wandless--compile-rep ()
+  "Pre-parse REP rules for active dictionaries as (FROM TO START-ONLY END-ONLY)."
   (let (out)
     (dolist (d wandless--dicts)
       (dolist (r (wandless--dict-rep d))
-        (let* ((from (car r))
+        (let* ((raw (car r))
                (to (string-replace "_" " " (cdr r)))
-               (start-only (string-prefix-p "^" from))
-               (end-only (and (string-suffix-p "$" from) (> (length from) 1)))
-               (from (substring from (if start-only 1 0)
-                                (if end-only (1- (length from)) nil)))
-               (pos 0))
+               (start-only (string-prefix-p "^" raw))
+               (end-only (and (string-suffix-p "$" raw) (> (length raw) 1)))
+               (from (substring raw (if start-only 1 0)
+                                (if end-only (1- (length raw)) nil))))
           (unless (string-empty-p from)
-            (while (setq pos (string-search from b pos))
-              (when (and (or (not start-only) (= pos 0))
-                         (or (not end-only) (= (+ pos (length from)) (length b))))
-                (push (concat (substring b 0 pos) to (substring b (+ pos (length from))))
-                      out))
-              (setq pos (1+ pos)))))))
+            (push (vector from to start-only end-only (length from)) out)))))
+    (nreverse out)))
+
+(defun wandless--rep-candidates (b &optional rules)
+  "Candidates from the REP tables applied to B."
+  (let ((len (length b)) out)
+    (dolist (r (or rules (wandless--compile-rep)))
+      (let ((from (aref r 0))
+            (to (aref r 1))
+            (start-only (aref r 2))
+            (end-only (aref r 3))
+            (flen (aref r 4))
+            (pos 0))
+        (while (setq pos (string-search from b pos))
+          (when (and (or (not start-only) (= pos 0))
+                     (or (not end-only) (= (+ pos flen) len)))
+            (push (concat (substring b 0 pos) to (substring b (+ pos flen)))
+                  out))
+          (setq pos (1+ pos)))))
     (nreverse out)))
 
 (defun wandless--map-candidates (b groups)
@@ -696,37 +786,70 @@ suffix must then allow cross products)."
           (setq out (append out more)))))
     (delete b out)))
 
-(defun wandless--confusion-candidates (b)
+(defun wandless--confusion-candidates (b &optional pairs)
   "Candidates from B with sound-alike substitutions, as (STRING . NSUBS)."
-  (let ((pairs (cl-loop for d in wandless--dicts
-                        append (wandless--dict-confusions d)))
+  (let ((pairs (or pairs
+                   (delete-dups (cl-loop for d in wandless--dicts
+                                         append (wandless--dict-confusions d)))))
         occ out)
-    ;; Occurrences: (POS LEN TO).
-    (dolist (p (delete-dups pairs))
-      (let ((pos 0))
-        (while (setq pos (string-search (car p) b pos))
-          (push (list pos (length (car p)) (cdr p)) occ)
-          (setq pos (1+ pos)))))
-    (setq occ (sort occ (lambda (x y) (< (car x) (car y)))))
-    (cl-flet ((apply1 (s o shift)
-                (let ((pos (+ (nth 0 o) shift)))
-                  (concat (substring s 0 pos) (nth 2 o) (substring s (+ pos (nth 1 o)))))))
-      (dolist (o occ)
-        (push (cons (apply1 b o 0) 1) out))
-      (when (<= (length occ) 14)
-        (cl-loop for (o1 . rest) on occ
-                 do (dolist (o2 rest)
-                      (when (>= (nth 0 o2) (+ (nth 0 o1) (nth 1 o1)))
-                        (push (cons (apply1 (apply1 b o1 0) o2
-                                            (- (length (nth 2 o1)) (nth 1 o1)))
-                                    2)
-                              out))))))
+    (when pairs
+      ;; Occurrences: (POS LEN TO).
+      (dolist (p pairs)
+        (let ((from (car p)) (to (cdr p)) (pos 0))
+          (while (setq pos (string-search from b pos))
+            (push (list pos (length from) to) occ)
+            (setq pos (1+ pos)))))
+      (when occ
+        (setq occ (sort occ (lambda (x y) (< (car x) (car y)))))
+        (cl-flet ((apply1 (s o shift)
+                    (let ((pos (+ (nth 0 o) shift)))
+                      (concat (substring s 0 pos) (nth 2 o) (substring s (+ pos (nth 1 o)))))))
+          (dolist (o occ)
+            (push (cons (apply1 b o 0) 1) out))
+          (when (<= (length occ) 14)
+            (cl-loop for (o1 . rest) on occ
+                     do (dolist (o2 rest)
+                          (when (>= (nth 0 o2) (+ (nth 0 o1) (nth 1 o1)))
+                            (push (cons (apply1 (apply1 b o1 0) o2
+                                                (- (length (nth 2 o1)) (nth 1 o1)))
+                                        2)
+                                  out))))))))
     (nreverse out)))
 
 (defun wandless--dict-confusions (d)
   (cl-loop for (prefix . ps) in wandless-confusions
            when (string-prefix-p prefix (wandless--dict-name d))
            append ps))
+
+(defun wandless--get-suggest-cfg ()
+  "Return cached suggestion config vector for active dictionaries and options."
+  (let ((key (list wandless--dicts wandless-confusions
+                   wandless-split-words wandless-cheap-vowel-languages)))
+    (if (and wandless--suggest-cfg (equal (car wandless--suggest-cfg) key))
+        (cdr wandless--suggest-cfg)
+      (let* ((try-pairs (mapcar (lambda (c) (cons c (string c))) (wandless--try-chars)))
+             (groups (wandless--map-groups))
+             (equiv (wandless--equiv-table))
+             (langs (mapcar (lambda (d) (substring (wandless--dict-name d) 0
+                                                   (min 2 (length (wandless--dict-name d)))))
+                            wandless--dicts))
+             (cheap-vowels (and (cl-intersection langs wandless-cheap-vowel-languages :test #'equal) t))
+             (split-tbl (make-hash-table :test 'equal))
+             (rep-rules (wandless--compile-rep))
+             (conf-pairs (delete-dups (cl-loop for d in wandless--dicts
+                                               append (wandless--dict-confusions d)))))
+        (dolist (l langs)
+          (dolist (w (cdr (assoc l wandless-split-words)))
+            (puthash w t split-tbl)))
+        (let ((try-iconv (and wandless--has-iconv
+                              (cl-some (lambda (cs)
+                                         (cl-some (lambda (r) (string-search (car r) (cdr cs)))
+                                                  wandless--iconv-rules))
+                                       try-pairs))))
+          (let ((cfg (vector try-pairs groups equiv cheap-vowels split-tbl
+                             rep-rules conf-pairs try-iconv)))
+            (setq wandless--suggest-cfg (cons key cfg))
+            cfg))))))
 
 ;;;;; Character helpers
 
@@ -741,33 +864,69 @@ suffix must then allow cross products)."
 (defsubst wandless--base-char (c)
   (or (aref wandless--accent-table c) c))
 
-(defconst wandless--keyboard
-  (let ((h (make-hash-table)))
+(defconst wandless--vowel-table
+  (let ((tbl (make-char-table 'wandless-vowels nil)))
+    (dolist (c (string-to-list "aeiouáàâäéèêëíìîïóòôöúùûü"))
+      (aset tbl c t))
+    tbl)
+  "Non-nil for lowercase vowels (including accented forms).")
+
+(defconst wandless--key-bit
+  (let ((tbl (make-char-table 'wandless-key-bit nil))
+        (bit 0))
+    (dolist (row '("qwertyuiop" "asdfghjklñ" "zxcvbnm"))
+      (cl-loop for c across row do
+               (aset tbl c (ash 1 bit))
+               (setq bit (1+ bit))))
+    (cl-loop for (from . to) in '(("áàâä" . ?a) ("éèêë" . ?e) ("íìîï" . ?i)
+                                  ("óòôö" . ?o) ("úùûü" . ?u))
+             do (let ((b (aref tbl to)))
+                  (dolist (c (string-to-list from)) (aset tbl c b))))
+    tbl)
+  "Character -> single-bit mask identifying its QWERTY key.")
+
+(defconst wandless--adj-mask
+  (let ((pos (make-hash-table))
+        (tbl (make-char-table 'wandless-adj-mask 0)))
     (cl-loop for row in '("qwertyuiop" "asdfghjklñ" "zxcvbnm") for r from 0
              do (cl-loop for c across row for col from 0
-                         do (puthash c (cons r col) h)))
-    h)
-  "Character -> (ROW . COLUMN) on a QWERTY keyboard.")
+                         do (puthash c (cons r col) pos)))
+    (maphash
+     (lambda (c1 p1)
+       (let ((mask 0))
+         (maphash
+          (lambda (c2 p2)
+            (let ((dr (abs (- (car p1) (car p2))))
+                  (dc (- (cdr p2) (cdr p1))))
+              (when (or (and (= dr 0) (= (abs dc) 1))
+                        (and (= dr 1) (<= -1 dc 1)))
+                (setq mask (logior mask (aref wandless--key-bit c2))))))
+          pos)
+         (aset tbl c1 mask)))
+     pos)
+    (cl-loop for (from . to) in '(("áàâä" . ?a) ("éèêë" . ?e) ("íìîï" . ?i)
+                                  ("óòôö" . ?o) ("úùûü" . ?u))
+             do (let ((m (aref tbl to)))
+                  (dolist (c (string-to-list from)) (aset tbl c m))))
+    tbl)
+  "Character -> bitmask of adjacent keys on a QWERTY keyboard.")
 
-(defun wandless--adjacent-keys-p (a b)
-  (let ((pa (gethash (wandless--base-char a) wandless--keyboard))
-        (pb (gethash (wandless--base-char b) wandless--keyboard)))
-    (and pa pb
-         (let ((dr (abs (- (car pa) (car pb)))) (dc (- (cdr pb) (cdr pa))))
-           (or (and (= dr 0) (= (abs dc) 1))
-               ;; Rows are staggered: below-left and below-right neighbours.
-               (and (= dr 1) (<= -1 dc 1)))))))
+(defsubst wandless--adjacent-keys-p (a b)
+  (let ((bb (aref wandless--key-bit b)))
+    (and bb (/= 0 (logand (aref wandless--adj-mask a) bb)))))
 
 (defun wandless--equiv-table ()
-  "Hash char -> canonical char, merging letters that sound alike (first chars)."
-  (let ((h (make-hash-table)) (changed t))
+  "Return char-table mapping char -> canonical char for sound-alike letters."
+  (let ((tbl (make-char-table 'wandless-equiv nil))
+        (changed t))
     (dolist (d wandless--dicts)
       (dolist (p (wandless--dict-confusions d))
         (when (and (> (length (car p)) 0) (> (length (cdr p)) 0))
           (let ((a (aref (car p) 0)) (b (aref (cdr p) 0)))
             (unless (eq a b)
-              (puthash a (min a b (gethash a h a)) h)
-              (puthash b (min a b (gethash b h b)) h))))))
+              (let ((ma (or (aref tbl a) a)) (mb (or (aref tbl b) b)))
+                (aset tbl a (min a b ma))
+                (aset tbl b (min a b mb))))))))
     ;; Propagate to a fixed point so each class has one representative.
     (while changed
       (setq changed nil)
@@ -775,18 +934,22 @@ suffix must then allow cross products)."
         (dolist (p (wandless--dict-confusions d))
           (when (and (> (length (car p)) 0) (> (length (cdr p)) 0))
             (let* ((a (aref (car p) 0)) (b (aref (cdr p) 0))
-                   (m (min (gethash a h a) (gethash b h b))))
-              (unless (and (eq (gethash a h a) m) (eq (gethash b h b) m))
-                (puthash a m h) (puthash b m h) (setq changed t)))))))
-    h))
+                   (va (or (aref tbl a) a)) (vb (or (aref tbl b) b))
+                   (m (min va vb)))
+              (unless (and (eq va m) (eq vb m))
+                (aset tbl a m) (aset tbl b m) (setq changed t)))))))
+    tbl))
 
-(defun wandless--first-key (s equiv)
+(defsubst wandless--first-key (s equiv)
   "First-letter key of S: lowercase, no accent or silent h, merged by EQUIV."
-  (let* ((s (downcase s))
-         (s (if (and (> (length s) 1) (eq (aref s 0) ?h)) (substring s 1) s)))
-    (and (> (length s) 0)
-         (let ((c (wandless--base-char (aref s 0))))
-           (gethash c equiv c)))))
+  (let ((len (length s)))
+    (when (> len 0)
+      (let* ((c0 (downcase (aref s 0)))
+             (c (if (and (> len 1) (eq c0 ?h))
+                    (downcase (aref s 1))
+                  c0))
+             (bc (wandless--base-char c)))
+        (or (aref equiv bc) bc)))))
 
 ;;;;; Bloom filter of all word forms (screens suggestion candidates)
 
@@ -805,134 +968,290 @@ suffix must then allow cross products)."
          (let ((,pos (% (+ ,a (* ,i ,b)) ,m)))
            ,@body)))))
 
-(defun wandless--bloom-has (bv s)
+(defsubst wandless--bloom-has (bv s)
   "Nil if S is surely not in Bloom filter BV."
-  (catch 'no
-    (wandless--bloom-do bv s pos
-      (unless (aref bv pos) (throw 'no nil)))
-    t))
+  (let* ((h (sxhash-equal s))
+         (m (length bv))
+         (pos (% (logand h #x3FFFFFFF) m)))
+    (when (aref bv pos)
+      (let ((step (% (logior 1 (logand (ash h -30) #x3FFFFFFF)) m))
+            (i 1)
+            (ok t))
+        (while (and ok (< i wandless--bloom-hashes))
+          (setq pos (+ pos step))
+          (when (>= pos m) (setq pos (- pos m)))
+          (if (aref bv pos)
+              (setq i (1+ i))
+            (setq ok nil)))
+        ok))))
+
+(defsubst wandless--bloom-add (bv m s)
+  "Insert string S into Bloom filter BV of length M."
+  (let* ((h (sxhash-equal s))
+         (pos (% (logand h #x3FFFFFFF) m))
+         (step (% (logior 1 (logand (ash h -30) #x3FFFFFFF)) m))
+         (i 0))
+    (while (< i wandless--bloom-hashes)
+      (aset bv pos t)
+      (setq pos (+ pos step))
+      (when (>= pos m) (setq pos (- pos m)))
+      (setq i (1+ i)))))
 
 (defun wandless--build-bloom (d)
   "Expand every root of D into all its forms and store them in a Bloom filter."
-  (pcase-let* ((`(,_ ,sbf ,pbf ,_) (wandless--dict-index d))
-               (forms (make-hash-table :test 'equal :size 200000)))
+  (let* ((sp (wandless--affix-by-flag d))
+         (sbf (car sp))
+         (pbf (cdr sp))
+         (has-pfx (> (hash-table-count pbf) 0))
+         (words (wandless--dict-words d))
+         (all-forms nil)
+         (total 0))
+    ;; Single pass: collect all generated forms into a flat list (no giant hash table).
     (maphash (lambda (w flags)
-               (dolist (f (wandless--forms w flags sbf pbf 0 most-positive-fixnum))
-                 (puthash f t forms)))
-             (wandless--dict-words d))
+               (let ((fs (wandless--forms w flags sbf pbf 0 most-positive-fixnum has-pfx)))
+                 (when fs
+                   (setq total (+ total (length fs))
+                         all-forms (nconc fs all-forms)))))
+             words)
     ;; About 10 bits per form: ~1% false positives with 7 hashes.
-    (let ((bv (make-bool-vector (max 1024 (* 10 (hash-table-count forms))) nil)))
-      (maphash (lambda (f _) (wandless--bloom-do bv f pos (aset bv pos t))) forms)
+    (let* ((m (max 1024 (* 10 total)))
+           (bv (make-bool-vector m nil)))
+      (dolist (f all-forms)
+        (wandless--bloom-add bv m f))
       (setf (wandless--dict-bloom d) bv))))
 
-(defun wandless--maybe-valid-p (w)
-  "Quick screen for suggestion candidates: nil means W is surely not a word."
-  (let ((w (wandless--iconv w)))
-    (cl-flet ((maybe (v)
-                (or (gethash v wandless--personal)
-                    (gethash v wandless--session)
-                    (cl-some (lambda (d)
-                               (let ((bv (wandless--dict-bloom d)))
-                                 (or (null bv) (wandless--bloom-has bv v))))
-                             wandless--dicts))))
-      (or (gethash w wandless--cache)
-          (maybe w)
+(defsubst wandless--maybe-valid-word-p (v)
+  "Quick Bloom/personal/session check for exact casing V."
+  (or (gethash v wandless--personal)
+      (gethash v wandless--session)
+      (let ((ds wandless--dicts) (ok nil))
+        (while (and ds (not ok))
+          (let ((bv (wandless--dict-bloom (car ds))))
+            (when (or (null bv) (wandless--bloom-has bv v))
+              (setq ok t)))
+          (setq ds (cdr ds)))
+        ok)))
+
+(defun wandless--maybe-valid-p (w &optional lowerp)
+  "Quick screen for suggestion candidates: nil means W is surely not a word.
+When LOWERP is non-nil, W is known to be lowercase."
+  (when wandless--has-iconv
+    (setq w (wandless--iconv w)))
+  (let ((hit (gethash w wandless--cache)))
+    (if hit
+        (eq hit t)
+      (or (wandless--maybe-valid-word-p w)
           ;; Other spellings only matter when W has capitals ("Casa" -> "casa").
-          (and (let ((case-fold-search nil)) (string-match-p "[[:upper:]]" w))
-               (cl-some #'maybe (cdr (wandless--case-variants w))))))))
+          (and (not lowerp)
+               (let ((case-fold-search nil)) (string-match-p "[[:upper:]]" w))
+               (let ((vs (cdr (wandless--case-variants w))) (ok nil))
+                 (while (and vs (not ok))
+                   (when (wandless--maybe-valid-word-p (car vs))
+                     (setq ok t))
+                   (setq vs (cdr vs)))
+                 ok))))))
 
 ;;;;; Near forms: words at edit distance 2-3, including inflected forms
+
+(defconst wandless--key3-wide (> most-positive-fixnum #x3FFFFFFF)
+  "Non-nil on 64-bit Emacs where 3 Unicode chars pack into one fixnum.")
+
+(defsubst wandless--key3 (c0 c1 c2)
+  "Pack 3 normalized chars into a fixnum key (falling back to a string)."
+  (if wandless--key3-wide
+      (if (and (< c0 1048576) (< c1 1048576) (< c2 1048576))
+          (logior (ash c0 40) (ash c1 20) c2)
+        (string c0 c1 c2))
+    (if (and (< c0 512) (< c1 512) (< c2 512))
+        (logior (ash c0 18) (ash c1 9) c2)
+      (string c0 c1 c2))))
 
 (defun wandless--norm (s equiv &optional limit)
   "S lowercased, without accents or a leading silent h, first letter by EQUIV.
 With LIMIT, only the first LIMIT characters are returned."
-  (let* ((s (downcase (if limit (substring s 0 (min (length s) (1+ limit))) s)))
-         (s (if (and (> (length s) 1) (eq (aref s 0) ?h)) (substring s 1) s))
-         (s (if (and limit (> (length s) limit)) (substring s 0 limit) s))
-         (chars (mapcar #'wandless--base-char s)))
-    (when chars
-      (setcar chars (gethash (car chars) equiv (car chars))))
-    (concat chars)))
+  (let* ((len (length s))
+         (start (if (and (> len 1) (eq (downcase (aref s 0)) ?h)) 1 0))
+         (end (if limit (min len (+ start limit)) len))
+         (n (- end start)))
+    (if (<= n 0)
+        ""
+      (let ((chars nil) (i (1- end)))
+        (while (>= i start)
+          (let ((bc (wandless--base-char (downcase (aref s i)))))
+            (when (= i start)
+              (setq bc (or (aref equiv bc) bc)))
+            (push bc chars))
+          (setq i (1- i)))
+        (concat chars)))))
+
+(defsubst wandless--norm-key3 (w equiv)
+  "Return the 3-char packed prefix key of W (using EQUIV), or nil if too short."
+  (let* ((len (length w))
+         (start (if (and (> len 1) (eq (downcase (aref w 0)) ?h)) 1 0)))
+    (when (>= (- len start) 3)
+      (let* ((b0 (wandless--base-char (downcase (aref w start))))
+             (c0 (or (aref equiv b0) b0))
+             (c1 (wandless--base-char (downcase (aref w (1+ start)))))
+             (c2 (wandless--base-char (downcase (aref w (+ start 2))))))
+        (wandless--key3 c0 c1 c2)))))
+
+(defun wandless--affix-by-flag (d)
+  "Return (SFX-BY-FLAG . PFX-BY-FLAG) hash tables for dictionary D.
+Each entry in SFX-BY-FLAG is (TAIL2-TABLE . OTHER-RULES), where large
+flag rule sets are sub-indexed by the last 2 characters of their required
+suffix so expansion skips non-matching rules in O(1)."
+  (let ((raw-sbf (make-hash-table))
+        (sbf (make-hash-table))
+        (pbf (make-hash-table)))
+    (maphash (lambda (_ rules) (dolist (r rules) (push r (gethash (aref r 0) raw-sbf))))
+             (wandless--dict-sfx d))
+    (maphash (lambda (flag rules)
+               (if (<= (length rules) 8)
+                   (puthash flag (cons nil rules) sbf)
+                 (let ((sub (make-hash-table :test 'equal))
+                       (other nil))
+                   (dolist (r rules)
+                     (let* ((strip (aref r 1))
+                            (cond (aref r 3))
+                            (lit (cond ((>= (length strip) 2) strip)
+                                       ((and (eq (aref r 4) 'lit) (>= (length cond) 2)) cond)
+                                       (t nil))))
+                       (if lit
+                           (let ((k (substring lit (- (length lit) 2))))
+                             (push r (gethash k sub)))
+                         (push r other))))
+                   (puthash flag (cons (and (> (hash-table-count sub) 0) sub) other) sbf))))
+             raw-sbf)
+    (maphash (lambda (_ rules) (dolist (r rules) (push r (gethash (aref r 0) pbf))))
+             (wandless--dict-pfx d))
+    (cons sbf pbf)))
 
 (defun wandless--dict-index (d)
   "Return (PREFIX-INDEX SFX-BY-FLAG PFX-BY-FLAG EQUIV) for D, built on first use.
-PREFIX-INDEX maps the first three letters of a root, normalized with
-`wandless--norm', to a list of (LOWERCASE-ROOT . ROOT)."
+PREFIX-INDEX maps the packed 3-letter normalized prefix of a root to a
+list of (LOWERCASE-ROOT . ROOT)."
   (or (wandless--dict-index-cache d)
       (setf (wandless--dict-index-cache d)
             (let* ((equiv (let ((wandless--dicts (list d))) (wandless--equiv-table)))
                    (pidx (make-hash-table :test 'equal :size 20000))
-                   (sbf (make-hash-table))
-                   (pbf (make-hash-table)))
+                   (sp (wandless--affix-by-flag d)))
               (maphash (lambda (w _)
-                         (let ((nw (wandless--norm w equiv 3)))
-                           (when (>= (length nw) 3)
-                             (push (cons (downcase w) w) (gethash (substring nw 0 3) pidx)))))
+                         (let ((key (wandless--norm-key3 w equiv)))
+                           (when key
+                             (let* ((lw (downcase w))
+                                    (lr (if (string= lw w) w lw)))
+                               (push (cons lr w) (gethash key pidx))))))
                        (wandless--dict-words d))
-              (maphash (lambda (_ rules) (dolist (r rules) (push r (gethash (aref r 0) sbf))))
-                       (wandless--dict-sfx d))
-              (maphash (lambda (_ rules) (dolist (r rules) (push r (gethash (aref r 0) pbf))))
-                       (wandless--dict-pfx d))
-              (list pidx sbf pbf equiv)))))
+              (list pidx (car sp) (cdr sp) equiv)))))
 
 (defconst wandless--key-alphabet (string-to-list "abcdefghijklmnopqrstuvwxyzñ'"))
 
 (defun wandless--key-variants (nb)
-  "Three-letter keys within one edit of the start of NB (first letter kept)."
+  "Deduplicated packed 3-letter keys within one edit of NB (first letter kept)."
   (let ((n (length nb)) keys)
     (when (>= n 3)
-      (let ((c0 (aref nb 0)) (c1 (aref nb 1)) (c2 (aref nb 2))
-            (c3 (and (> n 3) (aref nb 3))))
-        (push (string c0 c1 c2) keys)
-        (push (string c0 c2 c1) keys)             ; swapped
-        (when c3
-          (push (string c0 c2 c3) keys)           ; extra 2nd letter
-          (push (string c0 c1 c3) keys))          ; extra 3rd letter
+      (let* ((c0 (aref nb 0)) (c1 (aref nb 1)) (c2 (aref nb 2))
+             (c3 (and (> n 3) (aref nb 3)))
+             (k0 (wandless--key3 c0 c1 c2))
+             (k1 (and (/= c1 c2) (wandless--key3 c0 c2 c1)))
+             (k2 (and c3 (wandless--key3 c0 c2 c3)))
+             (k3 (and c3 (wandless--key3 c0 c1 c3))))
+        (push k0 keys)
+        (when k1 (push k1 keys))
+        (when (and k2 (not (equal k2 k0)) (not (equal k2 k1)))
+          (push k2 keys))
+        (when (and k3 (not (equal k3 k0)) (not (equal k3 k1)) (not (equal k3 k2)))
+          (push k3 keys))
         (dolist (c wandless--key-alphabet)
-          (push (string c0 c c2) keys)            ; wrong 2nd
-          (push (string c0 c1 c) keys)            ; wrong or missing 3rd
-          (push (string c0 c c1) keys))))         ; missing 2nd
+          ;; wrong 2nd: (c0, c, c2)
+          (unless (or (= c c1) (and c3 (= c c2) (= c2 c3)))
+            (let ((k (wandless--key3 c0 c c2)))
+              (unless (equal k k1) (push k keys))))
+          ;; wrong or missing 3rd: (c0, c1, c)
+          (unless (or (= c c2) (and c3 (= c c3)))
+            (push (wandless--key3 c0 c1 c) keys))
+          ;; missing 2nd: (c0, c, c1)
+          (unless (or (= c c1) (= c c2) (= c1 c2)
+                      (and c3 (= c c2) (= c1 c3)))
+            (push (wandless--key3 c0 c c1) keys)))))
     keys))
 
-(defun wandless--forms (root flags sbf pbf lo hi)
+(defun wandless--forms (root flags sbf pbf lo hi &optional has-pfx)
   "Forms of ROOT (dictionary FLAGS) whose length is within [LO, HI].
 SBF and PBF index suffix and prefix rules by flag."
-  (let ((len (length root)) forms cross)
+  (let* ((len (length root))
+         (tail2 (and (>= len 2) (substring root (- len 2))))
+         (has-pfx (if (null has-pfx) (> (hash-table-count pbf) 0) has-pfx))
+         forms cross)
     (when (and (memq 'root flags) (<= lo len hi))
       (push root forms))
-    (dolist (f flags)
-      (when (integerp f)
-        (dolist (r (gethash f sbf))
-          (let* ((strip (aref r 1)) (affix (aref r 2))
-                 (flen (+ (- len (length strip)) (length affix))))
-            (when (and (or (<= lo flen hi) (aref r 5) (aref r 6))
-                       (string-suffix-p strip root)
-                       (wandless--sfx-cond-ok r root))
-              (let ((form (concat (substring root 0 (- len (length strip))) affix)))
-                (when (<= lo flen hi) (push form forms))
-                (when (aref r 6) (push form cross))
-                ;; Two-level suffixes (continuation classes).
-                (dolist (cf (aref r 5))
-                  (dolist (r2 (gethash cf sbf))
-                    (let* ((s2 (aref r2 1))
-                           (flen2 (+ (- flen (length s2)) (length (aref r2 2)))))
-                      (when (and (<= lo flen2 hi)
-                                 (string-suffix-p s2 form)
-                                 (wandless--sfx-cond-ok r2 form))
-                        (push (concat (substring form 0 (- flen (length s2))) (aref r2 2))
+    (cl-flet
+        ((apply-sfx-list (rules)
+           (dolist (r rules)
+             (let* ((strip (aref r 1)) (affix (aref r 2))
+                    (slen (length strip))
+                    (flen (+ (- len slen) (length affix))))
+               (when (and (or (<= lo flen hi) (aref r 5) (and has-pfx (aref r 6)))
+                          (or (= slen 0) (string-suffix-p strip root))
+                          (or (and (eq (aref r 4) 'lit) (string= strip (aref r 3)))
+                              (wandless--sfx-cond-ok r root)))
+                 (let ((form (if (= slen 0)
+                                 (concat root affix)
+                               (concat (substring root 0 (- len slen)) affix))))
+                   (when (<= lo flen hi) (push form forms))
+                   (when (and has-pfx (aref r 6)) (push form cross))
+                   ;; Two-level suffixes (continuation classes).
+                   (let ((cont (aref r 5)))
+                     (when cont
+                       (let ((ftail2 (and (>= flen 2) (substring form (- flen 2)))))
+                         (dolist (cf cont)
+                           (let ((e2 (gethash cf sbf)))
+                             (when e2
+                               (dolist (r2-list (if (and (car e2) ftail2)
+                                                    (list (gethash ftail2 (car e2)) (cdr e2))
+                                                  (list (cdr e2))))
+                                 (dolist (r2 r2-list)
+                                   (let* ((s2 (aref r2 1)) (s2len (length s2))
+                                          (a2 (aref r2 2))
+                                          (flen2 (+ (- flen s2len) (length a2))))
+                                     (when (and (<= lo flen2 hi)
+                                                (or (= s2len 0) (string-suffix-p s2 form))
+                                                (or (and (eq (aref r2 4) 'lit) (string= s2 (aref r2 3)))
+                                                    (wandless--sfx-cond-ok r2 form)))
+                                       (push (if (= s2len 0)
+                                                 (concat form a2)
+                                               (concat (substring form 0 (- flen s2len)) a2))
+                                             forms)))))))))))))))))
+      (dolist (f flags)
+        (when (integerp f)
+          (let ((entry (gethash f sbf)))
+            (when entry
+              (when (and (car entry) tail2)
+                (apply-sfx-list (gethash tail2 (car entry))))
+              (when (cdr entry)
+                (apply-sfx-list (cdr entry))))))))
+    (when has-pfx
+      (dolist (f flags)
+        (when (integerp f)
+          (dolist (r (gethash f pbf))
+            (let* ((strip (aref r 1)) (slen (length strip)) (affix (aref r 2)))
+              (when (and (or (= slen 0) (string-prefix-p strip root))
+                         (or (and (eq (aref r 4) 'lit) (string= strip (aref r 3)))
+                             (wandless--pfx-cond-ok r root)))
+                (let ((n (- (length affix) slen)))
+                  (when (<= lo (+ len n) hi)
+                    (push (if (= slen 0)
+                              (concat affix root)
+                            (concat affix (substring root slen)))
+                          forms))
+                  (when (aref r 6)
+                    (dolist (s cross)
+                      (when (and (<= lo (+ (length s) n) hi)
+                                 (or (= slen 0) (string-prefix-p strip s)))
+                        (push (if (= slen 0)
+                                  (concat affix s)
+                                (concat affix (substring s slen)))
                               forms)))))))))))
-    (dolist (f flags)
-      (when (integerp f)
-        (dolist (r (gethash f pbf))
-          (let ((strip (aref r 1)) (affix (aref r 2)))
-            (when (and (string-prefix-p strip root) (wandless--pfx-cond-ok r root))
-              (let ((n (- (length affix) (length strip))))
-                (when (<= lo (+ len n) hi)
-                  (push (concat affix (substring root (length strip))) forms))
-                (when (aref r 6)
-                  (dolist (s cross)
-                    (when (and (<= lo (+ (length s) n) hi) (string-prefix-p strip s))
-                      (push (concat affix (substring s (length strip))) forms))))))))))
     forms))
 
 (defun wandless--prefix-distance (r s)
@@ -943,7 +1262,7 @@ SBF and PBF index suffix and prefix rules by flag."
     (if (> n ls) (min best (string-distance r s)) best)))
 
 (defun wandless--near-forms (b)
-  "Words close to B (lowercase), as a list of (DISTANCE . WORD), closest first.
+  "Words close to B (lowercase), returned as a list of valid dictionary forms.
 Roots resembling the start of B are found first; their inflected and
 prefixed forms are then compared with the whole of B."
   (let* ((lb (length b))
@@ -953,39 +1272,82 @@ prefixed forms are then compared with the whole of B."
          out)
     (when (>= lb 4)
       (dolist (d wandless--dicts)
-        (pcase-let ((`(,pidx ,sbf ,pbf ,equiv) (wandless--dict-index d))
-                    (words (wandless--dict-words d))
-                    (seen (make-hash-table :test 'equal))
-                    (roots nil))
+        (pcase-let* ((`(,pidx ,sbf ,pbf ,equiv) (wandless--dict-index d))
+                     (words (wandless--dict-words d))
+                     (stems (cons b (cl-loop for i from 1 to (min (wandless--dict-max-pfx d) (- lb 4))
+                                             when (gethash (substring b 0 i) (wandless--dict-pfx d))
+                                             collect (substring b i))))
+                     (multi-stem (cdr stems))
+                     (r0 nil) (r1 nil) (r2 nil) (r3 nil))
           ;; B itself, and B without a prefix the dictionary knows ("un", "re"...).
-          (dolist (stem (cons b (cl-loop for i from 1 to (min (wandless--dict-max-pfx d) (- lb 4))
-                                         when (gethash (substring b 0 i) (wandless--dict-pfx d))
-                                         collect (substring b i))))
-            (let ((ls (length stem)))
+          (dolist (stem stems)
+            (let* ((ls (length stem))
+                   (max-n (+ ls slack))
+                   (prefixes (make-vector (1+ ls) "")))
+              (dotimes (k ls)
+                (aset prefixes (1+ k) (substring stem 0 (1+ k))))
               (dolist (key (wandless--key-variants (wandless--norm stem equiv 4)))
-                (dolist (e (gethash key pidx))
-                  (unless (gethash (cdr e) seen)
-                    (puthash (cdr e) t seen)
-                    (let* ((lr (car e)) (root (cdr e)) (n (length lr)))
-                      (when (<= n (+ ls slack))
-                        (let ((dist (wandless--prefix-distance lr stem)))
-                          (when (<= dist (cond ((<= n 4) 1) ((<= n 8) 2) (t 3)))
-                            (push (cons dist root) roots))))))))))
-          (setq roots (cl-sort roots #'< :key #'car))
-          (cl-loop for (_ . root) in roots
-                   repeat 150
-                   do (dolist (form (wandless--forms root (gethash root words) sbf pbf lo hi))
-                        (let ((dist (string-distance b (downcase form))))
-                          (when (<= dist maxd)
-                            (push (cons dist form) out))))))))
-    (cl-sort (delete-dups out) #'< :key #'car)))
+                (let ((bucket (gethash key pidx)))
+                  (while bucket
+                    (let* ((e (car bucket))
+                           (lr (car e))
+                           (n (length lr)))
+                      (when (<= n max-n)
+                        (let* ((limit (cond ((<= n 4) 1) ((<= n 8) 2) (t 3)))
+                               (k0 (if (< n ls) n ls))
+                               (d0 (string-distance lr (aref prefixes k0))))
+                          (cond
+                           ((<= d0 limit)
+                            (let ((best d0))
+                              (when (> best 0)
+                                (when (and (> n 1) (<= (1- n) ls) (/= (1- n) k0))
+                                  (let ((d1 (string-distance lr (aref prefixes (1- n)))))
+                                    (when (< d1 best) (setq best d1))))
+                                (when (and (< n ls) (/= (1+ n) k0))
+                                  (let ((d2 (string-distance lr (aref prefixes (1+ n)))))
+                                    (when (< d2 best) (setq best d2)))))
+                              (pcase best
+                                (0 (push e r0))
+                                (1 (push e r1))
+                                (2 (push e r2))
+                                (_ (push e r3)))))
+                           ((= d0 (1+ limit))
+                            (let ((best d0))
+                              (when (and (> n 1) (<= (1- n) ls) (/= (1- n) k0))
+                                (let ((d1 (string-distance lr (aref prefixes (1- n)))))
+                                  (when (< d1 best) (setq best d1))))
+                              (when (and (> best limit) (< n ls) (/= (1+ n) k0))
+                                (let ((d2 (string-distance lr (aref prefixes (1+ n)))))
+                                  (when (< d2 best) (setq best d2))))
+                              (when (<= best limit)
+                                (pcase best
+                                  (1 (push e r1))
+                                  (2 (push e r2))
+                                  (_ (push e r3))))))))))
+                    (setq bucket (cdr bucket)))))))
+          (let ((roots (nconc r0 r1 r2 r3))
+                (seen (and multi-stem (make-hash-table :test 'eq :size 256)))
+                (count 0))
+            (while (and roots (< count 150))
+              (let* ((e (car roots))
+                     (root (cdr e)))
+                (setq roots (cdr roots))
+                (when (or (null seen) (not (gethash root seen)))
+                  (when seen (puthash root t seen))
+                  (setq count (1+ count))
+                  (let ((lower-root (eq (car e) root)))
+                    (dolist (form (wandless--forms root (gethash root words) sbf pbf lo hi))
+                      (let ((dist (string-distance b (if lower-root form (downcase form)))))
+                        (when (<= dist maxd)
+                          (push form out))))))))))))
+    out))
 
 ;;;;; Ranking candidates
 
 (defsubst wandless--vowel-p (c)
-  (memq (wandless--base-char c) '(?a ?e ?i ?o ?u)))
+  (aref wandless--vowel-table c))
 
-(defun wandless--indel-cost (s k)
+(defsubst wandless--indel-cost (s k)
   "Cost of inserting/deleting character K of S."
   (let ((c (aref s k)))
     (cond ((or (and (> k 0) (eq c (aref s (1- k))))
@@ -998,46 +1360,85 @@ prefixed forms are then compared with the whole of B."
 (defvar wandless--cheap-vowels nil
   "Non-nil if vowel-for-vowel substitutions are cheap (bound while suggesting).")
 
-(defun wandless--sub-cost (x y equiv)
-  (if (eq x y) 0
+(defsubst wandless--sub-cost (x y equiv)
+  (if (eq x y) 0.0
     (let ((bx (wandless--base-char x)) (by (wandless--base-char y)))
-      (cond ((eq bx by) 0.3)                                      ; accent
-            ((eq (gethash bx equiv bx) (gethash by equiv by)) 0.6) ; sounds alike
+      (cond ((eq bx by) 0.3)                                        ; accent
+            ((eq (or (aref equiv bx) bx) (or (aref equiv by) by)) 0.6) ; sounds alike
             ((and wandless--cheap-vowels
                   (wandless--vowel-p x) (wandless--vowel-p y))
              0.7)
-            ((wandless--adjacent-keys-p x y) 0.7)                 ; typo
+            ((wandless--adjacent-keys-p x y) 0.7)                   ; typo
             (t 1.0)))))
 
-(defun wandless--wdist (a b equiv)
-  "Weighted edit distance (with transpositions) between lowercase A and B."
-  (let* ((la (length a)) (lb (length b)) (w (1+ lb))
-         (da (make-vector la 0)) (db (make-vector lb 0))
-         (d (make-vector (* (1+ la) w) 0.0)))
-    (dotimes (i la) (aset da i (wandless--indel-cost a i)))
-    (dotimes (j lb) (aset db j (wandless--indel-cost b j)))
-    (dotimes (i la)
-      (aset d (* (1+ i) w) (+ (aref d (* i w)) (aref da i))))
-    (dotimes (j lb)
-      (aset d (1+ j) (+ (aref d j) (aref db j))))
-    (let ((i 1))
-      (while (<= i la)
-        (let ((ca (aref a (1- i))) (dai (aref da (1- i)))
-              (row (* i w)) (prev (* (1- i) w)) (j 1))
+(defvar wandless--wdist-da (make-vector 64 0.0))
+(defvar wandless--wdist-db (make-vector 64 0.0))
+(defvar wandless--wdist-r0 (make-vector 65 0.0))
+(defvar wandless--wdist-r1 (make-vector 65 0.0))
+(defvar wandless--wdist-r2 (make-vector 65 0.0))
+
+(defun wandless--wdist-prepare-a (a)
+  "Precompute indel costs for query string A into `wandless--wdist-da'."
+  (let ((la (length a)))
+    (when (> la (length wandless--wdist-da))
+      (setq wandless--wdist-da (make-vector (+ la 16) 0.0)))
+    (let ((da wandless--wdist-da))
+      (dotimes (i la) (aset da i (wandless--indel-cost a i)))
+      da)))
+
+(defun wandless--wdist (a b equiv &optional pre-da max-cost)
+  "Weighted edit distance (with transpositions) between lowercase A and B.
+If PRE-DA is non-nil, reuse it as the indel-cost vector for A.
+If MAX-COST is non-nil and the distance must exceed MAX-COST, abort early
+and return a value greater than MAX-COST."
+  (let* ((la (length a)) (lb (length b)))
+    (when (> lb (length wandless--wdist-db))
+      (let ((sz (+ lb 16)))
+        (setq wandless--wdist-db (make-vector sz 0.0)
+              wandless--wdist-r0 (make-vector (1+ sz) 0.0)
+              wandless--wdist-r1 (make-vector (1+ sz) 0.0)
+              wandless--wdist-r2 (make-vector (1+ sz) 0.0))))
+    (let ((da (or pre-da (wandless--wdist-prepare-a a)))
+          (db wandless--wdist-db)
+          (r0 wandless--wdist-r0)
+          (r1 wandless--wdist-r1)
+          (r2 wandless--wdist-r2)
+          (i 1)
+          (prev-min 0.0)
+          (aborted nil))
+      (dotimes (j lb) (aset db j (wandless--indel-cost b j)))
+      (aset r1 0 0.0)
+      (dotimes (j lb)
+        (aset r1 (1+ j) (+ (aref r1 j) (aref db j))))
+      (while (and (<= i la) (not aborted))
+        (let* ((ca (aref a (1- i)))
+               (ca-prev (and (> i 1) (aref a (- i 2))))
+               (dai (aref da (1- i)))
+               (v0 (+ (aref r1 0) dai))
+               (row-min v0)
+               (j 1))
+          (aset r2 0 v0)
           (while (<= j lb)
             (let* ((cb (aref b (1- j)))
-                   (v (min (+ (aref d (+ prev j)) dai)
-                           (+ (aref d (+ row (1- j))) (aref db (1- j)))
-                           (+ (aref d (+ prev (1- j)))
-                              (if (eq ca cb) 0 (wandless--sub-cost ca cb equiv))))))
-              (when (and (> i 1) (> j 1)
+                   (v (min (+ (aref r1 j) dai)
+                           (+ (aref r2 (1- j)) (aref db (1- j)))
+                           (+ (aref r1 (1- j))
+                              (if (eq ca cb) 0.0 (wandless--sub-cost ca cb equiv))))))
+              (when (and ca-prev (> j 1)
                          (eq ca (aref b (- j 2)))
-                         (eq (aref a (- i 2)) cb))
-                (setq v (min v (+ (aref d (+ (* (- i 2) w) (- j 2))) 0.7))))
-              (aset d (+ row j) v))
-            (setq j (1+ j))))
-        (setq i (1+ i))))
-    (aref d (+ (* la w) lb))))
+                         (eq ca-prev cb))
+                (let ((vt (+ (aref r0 (- j 2)) 0.7)))
+                  (when (< vt v) (setq v vt))))
+              (aset r2 j v)
+              (when (< v row-min) (setq row-min v)))
+            (setq j (1+ j)))
+          (when (and max-cost (> (min row-min (+ prev-min 0.7)) max-cost))
+            (setq aborted t))
+          (setq prev-min row-min)
+          ;; Rotate row buffers: r0 <- r1, r1 <- r2, r2 <- old r0
+          (let ((tmp r0)) (setq r0 r1 r1 r2 r2 tmp))
+          (setq i (1+ i))))
+      (if aborted (+ max-cost 1.0) (aref r1 lb)))))
 
 (defun wandless--map-single (s groups)
   "Variants of S with one character replaced by a related one (accents)."
@@ -1056,94 +1457,137 @@ Candidates get a cost by the kind of mistake that would produce WORD
 from them (missing accent, sound-alike letters, neighbouring key,
 doubled letter...), and are returned cheapest first."
   (let* ((type (wandless--case-type word))
-         ;; Multibyte, so that `aset' of accented chars works on ASCII input.
-         (b (string-to-multibyte (if (eq type 'lower) word (downcase word))))
+         (lowerp (eq type 'lower))
+         (b (if lowerp word (downcase word)))
          (fix (pcase type
                 ('init #'wandless--initcap)
                 ('upper #'upcase)
                 (_ #'identity)))
          (n (length b))
-         (alphabet (wandless--try-chars))
-         (groups (wandless--map-groups))
-         (equiv (wandless--equiv-table))
+         (cfg (wandless--get-suggest-cfg))
+         (try-pairs (aref cfg 0))
+         (groups (aref cfg 1))
+         (equiv (aref cfg 2))
+         (wandless--cheap-vowels (aref cfg 3))
+         (split-tbl (aref cfg 4))
+         (rep-rules (aref cfg 5))
+         (conf-pairs (aref cfg 6))
+         (try-iconv (aref cfg 7))
          (bkey (wandless--first-key b equiv))
-         (langs (mapcar (lambda (d) (substring (wandless--dict-name d) 0
-                                               (min 2 (length (wandless--dict-name d)))))
-                        wandless--dicts))
-         (wandless--cheap-vowels
-          (cl-intersection langs wandless-cheap-vowel-languages :test #'equal))
-         (split-words (cl-loop for l in langs
-                               append (cdr (assoc l wandless-split-words))))
-         (costs (make-hash-table :test 'equal))
+         (pre-da (wandless--wdist-prepare-a b))
+         (freq-w (max 0.0 (float wandless-frequency-weight)))
+         (best-raw 1e9)
+         (costs (make-hash-table :test 'equal :size 64))
          (order nil))
     (cl-labels
-        ((penalty (c)
-           (let ((lc (downcase c)))
-             (+
-              ;; Changing the first letter is a less likely mistake, except
-              ;; for accents, a silent h or sound-alike letters.
-              (cond ((eq (wandless--first-key c equiv) bkey) 0)
-                    ((and (>= (length lc) 2) (>= n 2)
-                          (eq (aref lc 0) (aref b 1)) (eq (aref lc 1) (aref b 0)))
-                     0.3)               ; first two letters swapped
-                    (t 0.8))
-              ;; A proper noun offered for a lowercase word.
-              (if (and (eq type 'lower) (not (equal c lc))) 0.5 0))))
+        ((penalty (c lc)
+           (+
+            ;; Changing the first letter is a less likely mistake, except
+            ;; for accents, a silent h or sound-alike letters.
+            (cond ((eq (wandless--first-key lc equiv) bkey) 0.0)
+                  ((and (>= (length lc) 2) (>= n 2)
+                        (eq (aref lc 0) (aref b 1)) (eq (aref lc 1) (aref b 0)))
+                   0.3)                 ; first two letters swapped
+                  (t 0.8))
+            ;; A proper noun offered for a lowercase word.
+            (if (and lowerp (not (equal c lc))) 0.5 0.0)))
+         (record-valid (c lc &optional cost)
+           (let ((old (gethash c costs)))
+             (if old
+                 (when cost
+                   (let ((nc (+ cost (penalty c lc))))
+                     (when (< nc old)
+                       (puthash c nc costs)
+                       (when (< nc best-raw) (setq best-raw nc)))))
+               (let* ((pen (penalty c lc))
+                      (limit (+ best-raw 1.6 freq-w))
+                      (wd (wandless--wdist b lc equiv pre-da
+                                           (if cost cost (- limit pen))))
+                      (raw (+ (if cost (min cost wd) wd) pen)))
+                 (when (<= raw limit)
+                   (puthash c raw costs)
+                   (push c order)
+                   (when (< raw best-raw) (setq best-raw raw)))))))
          (cand (c &optional cost)
-           ;; COST is the price of a special rule (REP, sound-alike...);
-           ;; otherwise the weighted edit distance decides.
-           (let* ((c (funcall fix c))
-                  (old (gethash c costs 'new)))
-             (when (eq old 'new)
-               (if (and (not (equal c word))
-                        ;; REP entries may produce several words ("a lot").
-                        (cl-every (lambda (p) (and (wandless--maybe-valid-p p)
-                                                   (wandless-valid-p p)))
-                                  (split-string c " " t))
-                        (not (wandless--nosuggest-p c)))
-                   (let ((wd (wandless--wdist b (downcase c) equiv)))
-                     (puthash c (+ (if cost (min cost wd) wd) (penalty c)) costs)
-                     (push c order))
-                 (puthash c 'bad costs)))
-             (when (and cost (numberp old))
-               (puthash c (min old (+ cost (penalty c))) costs))))
+           ;; Fast single-word candidate (no spaces).
+           (let* ((c (if lowerp c (funcall fix c)))
+                  (old (gethash c costs)))
+             (if old
+                 (when cost
+                   (let* ((lc (if lowerp c (downcase c)))
+                          (nc (+ cost (penalty c lc))))
+                     (when (< nc old)
+                       (puthash c nc costs)
+                       (when (< nc best-raw) (setq best-raw nc)))))
+               (when (and (not (equal c word))
+                          (wandless--maybe-valid-p c lowerp)
+                          (wandless-valid-p c))
+                 (let ((lc (if lowerp c (downcase c))))
+                   (unless (wandless--nosuggest-p c lc)
+                     (record-valid c lc cost)))))))
+         (cand-multi (c &optional cost)
+           ;; REP candidate that may contain spaces ("a lot").
+           (if (not (string-search " " c))
+               (cand c cost)
+             (let ((c (if lowerp c (funcall fix c))))
+               (when (and (not (equal c word))
+                          (cl-every (lambda (p) (and (wandless--maybe-valid-p p lowerp)
+                                                     (wandless-valid-p p)))
+                                    (split-string c " " t)))
+                 (let ((lc (if lowerp c (downcase c))))
+                   (unless (wandless--nosuggest-p c lc)
+                     (record-valid c lc cost)))))))
+         (cand-known (form)
+           ;; Form already generated by `wandless--forms' from an active dict.
+           (let* ((c (if lowerp form (funcall fix (downcase form))))
+                  (lc (downcase c)))
+             (when (and (not (gethash c costs))
+                        (not (equal c word))
+                        (or (not wandless--has-prohibited)
+                            (not (gethash lc wandless--prohibited)))
+                        (not (wandless--nosuggest-p c lc)))
+               (record-valid c lc nil))))
          (two (a z)
-           (let ((c (funcall fix (concat a " " z))))
-             (when (and (eq (gethash c costs 'new) 'new)
+           (let ((c (if lowerp (concat a " " z) (funcall fix (concat a " " z)))))
+             (when (and (not (gethash c costs))
                         (or (> (length a) 1) (member a '("a" "y" "o" "e" "u")))
                         (or (> (length z) 1) (member z '("a" "y" "o" "e" "u")))
+                        (wandless--maybe-valid-p a t)
+                        (wandless--maybe-valid-p z t)
                         (wandless-valid-p a) (wandless-valid-p z))
                ;; Cheap when one part is a short function word: "a lot", "de que".
-               (puthash c (if (or (member a split-words) (member z split-words)) 1.0 2.4)
-                        costs)
-               (push c order))))
+               (let ((sc (if (or (gethash a split-tbl) (gethash z split-tbl)) 1.0 2.4)))
+                 (puthash c sc costs)
+                 (push c order)
+                 (when (< sc best-raw) (setq best-raw sc))))))
          (good () (cl-loop for c in order count (< (gethash c costs) 1.0))))
       ;; Capitalization only: "madrid" -> "Madrid", "nasa" -> "NASA".
-      (when (eq type 'lower)
+      (when lowerp
         (let ((cap (wandless--initcap word)) (up (upcase word)))
-          (puthash cap 'bad costs) (puthash up 'bad costs)
-          (cond ((wandless-valid-p cap) (puthash cap 0 costs) (push cap order))
-                ((wandless-valid-p up) (puthash up 0 costs) (push up order)))))
-      (unless (eq type 'lower) (cand b 0))
+          (cond ((wandless-valid-p cap)
+                 (puthash cap 0.0 costs) (push cap order) (setq best-raw 0.0))
+                ((wandless-valid-p up)
+                 (puthash up 0.0 costs) (push up order) (setq best-raw 0.0)))))
+      (unless lowerp (cand b 0.0))
       ;; Accents and other MAP-related characters.
       (dolist (c (wandless--map-candidates b groups)) (cand c))
-      (dolist (c (wandless--rep-candidates b)) (cand c 1.0))
+      (dolist (c (wandless--rep-candidates b rep-rules)) (cand-multi c 1.0))
       ;; Sound-alike letters, possibly plus an accent ("yamo" -> "llamó").
-      (dolist (cc (append
-                   (wandless--confusion-candidates b)
-                   ;; With a silent h added or removed too: "aser" -> "hacer",
-                   ;; "haci" -> "así".
-                   (when (cl-some #'wandless--dict-confusions wandless--dicts)
+      (when conf-pairs
+        (dolist (cc (append
+                     (wandless--confusion-candidates b conf-pairs)
+                     ;; With a silent h added or removed too: "aser" -> "hacer",
+                     ;; "haci" -> "así".
                      (mapcar (lambda (cc) (cons (car cc) (1+ (cdr cc))))
                              (cond ((string-prefix-p "h" b)
-                                    (wandless--confusion-candidates (substring b 1)))
+                                    (wandless--confusion-candidates (substring b 1) conf-pairs))
                                    ((and (> n 0) (wandless--vowel-p (aref b 0)))
-                                    (wandless--confusion-candidates (concat "h" b))))))))
-        (let ((cost (if (= (cdr cc) 1) 0.7 1.2)))
-          (cand (car cc) cost)
-          (when (= (cdr cc) 1)
-            (dolist (c (wandless--map-single (car cc) groups))
-              (cand c (+ cost 0.5))))))
+                                    (wandless--confusion-candidates (concat "h" b) conf-pairs))))))
+          (let ((cost (if (= (cdr cc) 1) 0.7 1.2)))
+            (cand (car cc) cost)
+            (when (= (cdr cc) 1)
+              (dolist (c (wandless--map-single (car cc) groups))
+                (cand c (+ cost 0.5)))))))
       ;; Swapped characters.
       (dotimes (i (1- n))
         (cand (concat (substring b 0 i)
@@ -1157,23 +1601,43 @@ doubled letter...), and are returned cheapest first."
       (dotimes (i n)
         (cand (concat (substring b 0 i) (substring b (1+ i)))))
       ;; Missing character (cheaper if it is a doubled letter).
-      (dotimes (i (1+ n))
-        (let ((pre (substring b 0 i)) (post (substring b i)))
-          (dolist (c alphabet)
-            (cand (concat pre (string c) post)))))
-      ;; Wrong character (cheaper for a neighbouring key).
-      (dotimes (i n)
-        (let ((pre (substring b 0 i)) (post (substring b (1+ i))))
-          (dolist (c alphabet)
-            (unless (eq c (aref b i))
-              (cand (concat pre (string c) post))))))
+      (let* ((bv0 (and (null (cdr wandless--dicts))
+                       (wandless--dict-bloom (car wandless--dicts))))
+             (fast-bloom (and lowerp bv0
+                              (not try-iconv)
+                              (or (not wandless--has-iconv)
+                                  (eq b (wandless--iconv b)))
+                              (zerop (hash-table-count wandless--personal))
+                              (zerop (hash-table-count wandless--session)))))
+        (dotimes (i (1+ n))
+          (let ((pre (substring b 0 i)) (post (substring b i)))
+            (if fast-bloom
+                (dolist (cs try-pairs)
+                  (let ((c (concat pre (cdr cs) post)))
+                    (when (wandless--bloom-has bv0 c)
+                      (cand c))))
+              (dolist (cs try-pairs)
+                (cand (concat pre (cdr cs) post))))))
+        ;; Wrong character (cheaper for a neighbouring key).
+        (dotimes (i n)
+          (let ((pre (substring b 0 i)) (post (substring b (1+ i)))
+                (bi (aref b i)))
+            (if fast-bloom
+                (dolist (cs try-pairs)
+                  (unless (eq (car cs) bi)
+                    (let ((c (concat pre (cdr cs) post)))
+                      (when (wandless--bloom-has bv0 c)
+                        (cand c)))))
+              (dolist (cs try-pairs)
+                (unless (eq (car cs) bi)
+                  (cand (concat pre (cdr cs) post))))))))
       ;; Two words run together.
       (cl-loop for i from 1 below n
                do (two (substring b 0 i) (substring b i)))
       ;; Few good candidates: look further, including inflected forms.
-      (when (< (good) 8)
-        (cl-loop for (_ . form) in (wandless--near-forms b)
-                 do (cand (if (eq type 'lower) form (downcase form))))))
+      (when (< (good) 2)
+        (dolist (form (wandless--near-forms b))
+          (cand-known form))))
     ;; Common words get a small bonus, enough to break near-ties
     ;; ("brige" -> "bridge" rather than "brine").
     (let ((tables (and (> wandless-frequency-weight 0)
@@ -1277,6 +1741,11 @@ For a multi-word candidate (\"a lot\") the rarest part counts."
   "Prepare the engine for DICT-NAME and personal dictionary PDICT."
   (setq wandless--dicts (wandless--dicts-for dict-name)
         wandless--personal-file (wandless--personal-file-for dict-name pdict)
+        wandless--iconv-rules (cl-loop for d in wandless--dicts
+                                       append (wandless--dict-iconv d))
+        wandless--has-iconv (and wandless--iconv-rules t)
+        wandless--has-nosuggest (and (cl-some #'wandless--dict-nosuggest wandless--dicts) t)
+        wandless--suggest-cfg nil
         wandless--terse nil
         wandless--tex nil
         wandless--partial "")
@@ -1287,6 +1756,7 @@ For a multi-word candidate (\"a lot\") the rarest part counts."
     (cl-loop for (prefix . words) in wandless-prohibited-words
              when (string-prefix-p prefix (wandless--dict-name d))
              do (dolist (w words) (puthash (downcase w) t wandless--prohibited))))
+  (setq wandless--has-prohibited (> (hash-table-count wandless--prohibited) 0))
   (wandless--load-personal wandless--personal-file))
 
 (defun wandless--words-in (s &optional start)
@@ -1304,14 +1774,21 @@ For a multi-word candidate (\"a lot\") the rarest part counts."
 
 (defun wandless--in-url-p (s beg end)
   "Non-nil if the word S[BEG..END] is part of a URL, e-mail or file name."
-  (let* ((cb (or (cl-position-if (lambda (c) (memq c '(?\s ?\t ?\n ?\( ?< ?\" ?\[)))
-                                 s :end beg :from-end t)
-                 -1))
-         (ce (or (cl-position-if (lambda (c) (memq c '(?\s ?\t ?\n ?\) ?> ?\" ?\])))
-                                 s :start end)
-                 (length s)))
-         (chunk (substring s (1+ cb) ce)))
-    (string-match-p "@\\|://\\|\\`www\\.\\|[[:alnum:]]\\.[[:alpha:]]\\{2,4\\}[.,;:]?\\'" chunk)))
+  (let ((len (length s)))
+    ;; Fast path: if bounded directly by whitespace/brackets, chunk is just the word itself,
+    ;; which contains only letters/apostrophes and can never match a URL/email/filename.
+    (unless (and (or (= beg 0)
+                     (memq (aref s (1- beg)) '(?\s ?\t ?\n ?\( ?< ?\" ?\[)))
+                 (or (= end len)
+                     (memq (aref s end) '(?\s ?\t ?\n ?\) ?> ?\" ?\]))))
+      (let* ((cb (or (cl-position-if (lambda (c) (memq c '(?\s ?\t ?\n ?\( ?< ?\" ?\[)))
+                                     s :end beg :from-end t)
+                     -1))
+             (ce (or (cl-position-if (lambda (c) (memq c '(?\s ?\t ?\n ?\) ?> ?\" ?\])))
+                                     s :start end)
+                     len))
+             (chunk (substring s (1+ cb) ce)))
+        (string-match-p "@\\|://\\|\\`www\\.\\|[[:alnum:]]\\.[[:alpha:]]\\{2,4\\}[.,;:]?\\'" chunk)))))
 
 (defun wandless--check-line (line start)
   "Return ispell -a output for text LINE, words starting at index START."
@@ -1400,7 +1877,7 @@ Return the output that a real ispell process would print."
     (set-process-query-on-exit-flag conn nil)
     (setq wandless--client client wandless--server-conn conn)
     (process-send-string
-     conn (format "@(#) International Ispell Version 3.1.20 (but really Claude's vibecoded spell checker written in Emacs Lisp %s)\n"
+     conn (format "@(#) International Ispell Version 3.1.20 (but really Claude & Gemini's vibecoded spell checker written in Emacs Lisp %s)\n"
                   wandless-version))
     client))
 
