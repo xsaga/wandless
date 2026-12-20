@@ -1,0 +1,142 @@
+#+TITLE: wandless
+
+* wandless — Pure Emacs Lisp spell checker; no external magic, spells, enchantments, etc. needed
+A spell checker in pure Emacs Lisp that reads Hunspell dictionaries (the
+=.aff= / =.dic= files shipped with LibreOffice) and plugs into the stock
+=ispell= and =flyspell= packages.  No aspell, hunspell, enchant or any other
+external program is needed, so it works the same on GNU/Linux, macOS and
+MS-Windows.  It is tuned for English and Spanish.
+
+*Note:* This program is fully authored by AI agents.  It grew as an
+experiment out of the frustration of trying to use Emacs spell
+checkers on Windows without resorting to install random binaries found
+on the internet, use WSL2 to call spell checkers, or compile in msys2
+or similar.  It turned out to work surprisingly well.
+
+** Installation
+
+wandless is a single file.  It *must be byte-compiled* (or native-compiled).
+Emacs does not compile files loaded from =load-path= by itself, and running
+wandless interpreted is significantly slower, causing dictionary compilation,
+suggestions, and flyspell to lag.
+
+The easiest way is to install it as a package, which byte-compiles it (and
+native-compiles it when available):
+
+#+begin_example
+M-x package-install-file RET /path/to/wandless.el RET
+#+end_example
+
+Alternatively put it on your =load-path= and run =M-x byte-compile-file= on
+it (again after every update, or set =load-prefer-newer= to =t=).
+
+Then, in your init file:
+
+#+begin_src emacs-lisp
+(require 'wandless)   ; not needed if installed as a package
+(wandless-mode 1)
+#+end_src
+
+and, once, download the dictionaries:
+
+#+begin_example
+M-x wandless-download-dictionaries RET en_US,es_ES RET
+#+end_example
+
+This fetches =NAME.aff= and =NAME.dic= from the [[https://github.com/LibreOffice/dictionaries][LibreOffice dictionaries
+repository]] into =wandless-directory= (=~/.emacs.d/wandless/= by default),
+logging every URL and destination in =*Messages*=, and then compiles each
+dictionary into =NAME.wandless=.  It also fetches a word frequency list for
+each language (=freq-en.txt=, =freq-es.txt=) from [[https://github.com/hermitdave/FrequencyWords][FrequencyWords]], used to
+rank suggestions; without it everything works, only the ranking is a little
+worse.  You can also copy any Hunspell =.aff= / =.dic= pair into that
+directory by hand; it is compiled on first use.
+
+** Usage
+
+Use ispell and flyspell as usual: =M-x ispell=, =M-$=, =flyspell-mode=,
+=flyspell-buffer=, =C-.=, adding words to the personal dictionary, and so on.
+
+Dictionary names are the file names (=en_US=, =es_ES=), the usual ispell
+aliases (=english=, =castellano=, …) and combinations such as =es_ES,en_US=,
+where a word is correct if any of the dictionaries accepts it (useful for
+Spanish text with English technical terms):
+
+#+begin_example
+M-x ispell-change-dictionary RET es_ES,en_US RET
+#+end_example
+
+The personal dictionary is =personal-<dictionary>.txt= in
+=wandless-directory=, unless =ispell-personal-dictionary= is set.
+
+** Customization
+
+=M-x customize-group RET wandless RET=.  The main options:
+
+| Option                           | Purpose                                                             |
+|----------------------------------+---------------------------------------------------------------------|
+| =wandless-directory=             | Where dictionaries, compiled caches and personal dictionaries live  |
+| =wandless-default-dictionary=    | Used when =ispell-dictionary= is nil (default =en_US=)              |
+| =wandless-combined-dictionaries= | Combinations offered by =ispell-change-dictionary=                  |
+| =wandless-dictionary-aliases=    | ispell-style names (=english=, =castellano=, …) → file names        |
+| =wandless-max-suggestions=       | Maximum number of suggestions (default 12)                          |
+| =wandless-min-word-length=       | Shorter words are not checked (default 2, like aspell; skips =C-x=) |
+| =wandless-confusions=            | Sound-alike letters per language (Spanish b/v, ll/y, c/z/s, g/j, …) |
+| =wandless-split-words=           | Short words often run into the next one ("encuenta" → "en cuenta")  |
+| =wandless-cheap-vowel-languages= | Languages where a wrong vowel is a common mistake (English)         |
+| =wandless-prohibited-words=      | Words always flagged even if the dictionary accepts them            |
+| =wandless-frequency-weight=      | How much word frequency counts when ranking (default 0.8, 0 = off)  |
+| =wandless-frequency-alist=       | Frequency lists known to the download commands                      |
+| =wandless-download-alist=        | Dictionaries known to the download command                          |
+
+Commands: =wandless-download-dictionaries=, =wandless-download-frequencies=,
+=wandless-compile-dictionaries=, =wandless-reload=.
+
+** How it works
+
+- *Plugging into ispell.*  ispell.el talks to a subprocess using the
+  "=ispell -a=" pipe protocol, and flyspell calls process primitives on
+  =ispell-process= directly, so a real process object is required.
+  =wandless-mode= gives ispell a loopback TCP connection to Emacs itself
+  (127.0.0.1, ephemeral port; the listening socket is closed right after
+  connecting) and answers the protocol in Lisp.  A few ispell functions
+  (version check, process start, dictionary list) and flyspell's large-region
+  check are advised while the mode is on.
+- *Checking.*  Hunspell affix stripping: prefixes, suffixes, cross products and
+  two-level suffixes (continuation classes), with FLAG (char/UTF-8/long/num),
+  AF aliases, NEEDAFFIX, ONLYINCOMPOUND, FORBIDDENWORD, NOSUGGEST, TRY, REP,
+  MAP and ICONV.  Not supported: compounding, phonetic tables, morphology.
+- *Compiled cache.*  =NAME.wandless= holds the parsed tables plus a Bloom
+  filter of every word form, making subsequent loads much faster than
+  re-parsing the raw =.aff= / =.dic= files.  The filter only screens
+  suggestion candidates; text is always checked with the full algorithm.  The
+  cache is rebuilt automatically when the dictionary files, the Emacs version
+  or the cache format change.
+- *Suggestions.*  Candidates come from the dictionary's REP/MAP tables,
+  sound-alike letters, single edits, run-together words, and — when those find
+  few good ones — inflected forms of nearby roots.  They are ranked by a
+  weighted edit distance in which accents, doubled letters, a silent h,
+  sound-alike letters, neighboring keys and swapped letters are cheap
+  mistakes, with penalties for changing the first letter or offering a proper
+  noun for a lowercase word.  When a frequency list is installed, common words
+  get a small bonus that breaks near-ties (=helt= → "help"/"held" before
+  "helot").
+- *Speed.*  While flyspell scans a region it only needs to know which words are
+  wrong, so suggestions are skipped there.
+
+** References
+
+- Hunspell: [[https://github.com/hunspell/hunspell][source]] and the [[https://man.archlinux.org/man/hunspell.5.en][hunspell(5)]] manual page (the =.aff= / =.dic=
+  format implemented here).
+- Emacs =lisp/textmodes/ispell.el= and =flyspell.el=: the "=ispell -a="
+  protocol as Emacs uses it.
+- A. Kirsch, M. Mitzenmacher, [[https://www.eecs.harvard.edu/~michaelm/postscripts/rsa2008.pdf][Less Hashing, Same Performance: Building a Better
+  Bloom Filter]] (double hashing used for the Bloom filter).
+- RAE, [[https://www.rae.es/obras-academicas/ortografia/ortografia-2010][Ortografía de la lengua española]] (2010) and [[https://www.rae.es/espanol-al-dia/el-adverbio-solo-y-los-pronombres-demostrativos-sin-tilde][El adverbio «solo» y los
+  pronombres demostrativos, sin tilde]], behind =wandless-prohibited-words=.
+
+** Licenses of third-party data
+
+wandless does not ship any dictionary or dataset.  Dictionaries downloaded
+from LibreOffice and word frequency lists downloaded from FrequencyWords keep
+their own licenses (see the upstream repositories).
