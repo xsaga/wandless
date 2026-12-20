@@ -1,0 +1,26 @@
+FROM registry.fedoraproject.org/fedora:45
+
+# Install Emacs, aspell (+ en/es dicts), hunspell, Python + pyarrow
+RUN dnf -y install --setopt=install_weak_deps=False \
+        emacs-nw \
+        aspell \
+        aspell-en \
+        aspell-es \
+        hunspell \
+        python3 \
+        python3-pyarrow \
+        curl \
+        ca-certificates \
+    && dnf clean all
+
+WORKDIR /opt/bench
+COPY fetch_datasets.py /opt/bench/
+
+# Download third-party dictionaries, frequency lists, and evaluation datasets
+# inside the image so benchmark runs are fully offline and isolated from the host.
+RUN python3 /opt/bench/fetch_datasets.py /opt/bench-data
+
+ENV LANG=C.UTF-8
+COPY bench_emacs.el run_bench.py /opt/bench/
+
+ENTRYPOINT ["python3", "/opt/bench/run_bench.py", "--data-dir", "/opt/bench-data", "--repo-dir", "/workspace"]

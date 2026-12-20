@@ -124,6 +124,58 @@ Commands: =wandless-download-dictionaries=, =wandless-download-frequencies=,
 - *Speed.*  While flyspell scans a region it only needs to know which words are
   wrong, so suggestions are skipped there.
 
+** Benchmarking
+
+The =bench/= directory provides an isolated, reproducible benchmark suite built
+on a rootless Podman container (see =bench/Containerfile= for the base image
+and tool versions).  All third-party dictionaries, frequency lists and
+evaluation datasets (LibreOffice dictionaries, FrequencyWords, Wikipedia common
+misspellings, Wiktionary Spanish misspellings, and the GitHub Typo Corpus) are
+downloaded and prepared inside the container image, so the host stays clean and
+runs execute completely offline with the repository mounted read-only.
+
+Build the container image once:
+
+#+begin_src sh
+podman build -t wandless-bench -f bench/Containerfile bench
+#+end_src
+
+Run the full suite offline against the current working tree (prints a complete
+Org-mode report that can be redirected straight to =BENCHMARK.org=):
+
+#+begin_src sh
+podman run --rm --network=none -v "$PWD:/workspace:ro,Z" localhost/wandless-bench:latest > BENCHMARK.org
+#+end_src
+
+You can also run a subset of experiments (useful while iterating on
+optimizations) or skip interpreted dictionary compilation:
+
+#+begin_src sh
+podman run --rm --network=none -v "$PWD:/workspace:ro,Z" localhost/wandless-bench:latest \
+    --only suggest-perf,valid-perf,flyspell
+
+podman run --rm --network=none -v "$PWD:/workspace:ro,Z" localhost/wandless-bench:latest \
+    --skip-interpreted
+#+end_src
+
+Accuracy and performance are separated into six focused experiments:
+
+1. =accuracy= — Detection (=detect=) and ranking (=top1= / =top3= / =top5= /
+   =any=) compared against =aspell= and =hunspell= on real typos (GitHub Typo
+   Corpus, Wiktionary), Wikipedia, synthetic Spanish, and bilingual
+   (=es_ES,en_US=) mode.
+2. =suggest-perf= — Warm batch throughput (=mean ms/w=) and per-word latency
+   percentiles (=p50=, =p95=, =p99=, =max=) across real typos, combined
+   dictionaries, and worst-case long/mangled non-words.
+3. =valid-perf= — Pure =wandless-valid-p= prose throughput on Emacs tutorials
+   (full document scan with session cache vs. cold unique words).
+4. =flyspell= — End-to-end Emacs =flyspell-buffer= across =aspell=, =hunspell=
+   and =wandless= (uncached pass vs. cached re-scan).
+5. =lifecycle= — One-time dictionary compile time, cache size on disk, cache
+   load latency, and first-suggestion lazy index/frequency initialization.
+6. =profile= — Deterministic ELP function breakdown and Bloom filter
+   pass-through rate, run separately so instrumentation never affects timings.
+
 ** References
 
 - Hunspell: [[https://github.com/hunspell/hunspell][source]] and the [[https://man.archlinux.org/man/hunspell.5.en][hunspell(5)]] manual page (the =.aff= / =.dic=

@@ -684,13 +684,15 @@ suffix must then allow cross products)."
     (if (> (length positions) 6)
         ;; Too many: single substitutions only.
         (dolist (i positions)
-          (dolist (c (gethash (aref b i) groups))
-            (let ((s (copy-sequence b))) (aset s i c) (push s out))))
+          (let ((pre (substring b 0 i)) (post (substring b (1+ i))))
+            (dolist (c (gethash (aref b i) groups))
+              (push (concat pre (string c) post) out))))
       (dolist (i positions)
         (let (more)
           (dolist (s out)
-            (dolist (c (gethash (aref b i) groups))
-              (let ((s2 (copy-sequence s))) (aset s2 i c) (push s2 more))))
+            (let ((pre (substring s 0 i)) (post (substring s (1+ i))))
+              (dolist (c (gethash (aref b i) groups))
+                (push (concat pre (string c) post) more))))
           (setq out (append out more)))))
     (delete b out)))
 
@@ -847,10 +849,10 @@ With LIMIT, only the first LIMIT characters are returned."
   (let* ((s (downcase (if limit (substring s 0 (min (length s) (1+ limit))) s)))
          (s (if (and (> (length s) 1) (eq (aref s 0) ?h)) (substring s 1) s))
          (s (if (and limit (> (length s) limit)) (substring s 0 limit) s))
-         (out (concat (mapcar #'wandless--base-char s))))
-    (when (> (length out) 0)
-      (aset out 0 (gethash (aref out 0) equiv (aref out 0))))
-    out))
+         (chars (mapcar #'wandless--base-char s)))
+    (when chars
+      (setcar chars (gethash (car chars) equiv (car chars))))
+    (concat chars)))
 
 (defun wandless--dict-index (d)
   "Return (PREFIX-INDEX SFX-BY-FLAG PFX-BY-FLAG EQUIV) for D, built on first use.
@@ -1041,8 +1043,11 @@ prefixed forms are then compared with the whole of B."
   "Variants of S with one character replaced by a related one (accents)."
   (let (out)
     (dotimes (i (length s))
-      (dolist (c (gethash (aref s i) groups))
-        (let ((s2 (copy-sequence s))) (aset s2 i c) (push s2 out))))
+      (let ((cs (gethash (aref s i) groups)))
+        (when cs
+          (let ((pre (substring s 0 i)) (post (substring s (1+ i))))
+            (dolist (c cs)
+              (push (concat pre (string c) post) out))))))
     (nreverse out)))
 
 (defun wandless-suggest (word)
@@ -1141,13 +1146,13 @@ doubled letter...), and are returned cheapest first."
               (cand c (+ cost 0.5))))))
       ;; Swapped characters.
       (dotimes (i (1- n))
-        (let ((s (copy-sequence b)))
-          (aset s i (aref b (1+ i))) (aset s (1+ i) (aref b i))
-          (cand s)))
+        (cand (concat (substring b 0 i)
+                      (string (aref b (1+ i)) (aref b i))
+                      (substring b (+ i 2)))))
       (dotimes (i (max 0 (- n 2)))
-        (let ((s (copy-sequence b)))
-          (aset s i (aref b (+ i 2))) (aset s (+ i 2) (aref b i))
-          (cand s)))
+        (cand (concat (substring b 0 i)
+                      (string (aref b (+ i 2)) (aref b (1+ i)) (aref b i))
+                      (substring b (+ i 3)))))
       ;; Extra character (cheaper if it doubles a neighbour).
       (dotimes (i n)
         (cand (concat (substring b 0 i) (substring b (1+ i)))))
